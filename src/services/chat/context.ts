@@ -341,7 +341,8 @@ export const prepareHistoryContext = async ({
     checkpoint && summaryTokens(checkpoint.summary, scale) <= summaryBudget
       ? checkpoint.summary
       : undefined
-  const retained = fitRecent(costs, after, budget - summaryTokens(summary, scale))
+  // 摘要超出预算时，之前被它覆盖的轮次仍可作为近期原文保留。
+  const retained = fitRecent(costs, summary ? after : 0, budget - summaryTokens(summary, scale))
   return {
     history: rounds.slice(retained.index).flat(),
     summary,

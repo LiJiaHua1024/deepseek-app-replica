@@ -293,6 +293,22 @@ test('摘要失败时回退到有预算的近期轮次，切换分支后忽略�
   assert.deepEqual(failed.history, history.slice(-2))
 })
 
+test('历史摘要超出预算时保留仍能容纳的近期原文', async () => {
+  const latest = round('latest', 'The project uses Kotlin.', 'Understood.')
+  const history = [...round('earlier', 'older details '.repeat(1_000)), ...latest]
+  const result = await prepareHistoryContext(
+    options(history, {
+      budget: 128,
+      recentBudget: 128,
+      checkpoints: [{ replyId: 'latest', summary: 'history word '.repeat(1_000) }],
+      summarize: assert.fail,
+    })
+  )
+  assert.equal(result.summary, undefined)
+  assert.deepEqual(result.history, latest)
+  assert.ok(result.tokens <= 128)
+})
+
 test('真实 SSE 摘要解析接受完整结构，拒绝无内容、错序、截断和拒答', async () => {
   const files = [{ type: 'document', source: { type: 'file', file_id: 'file-example' } }]
   const summarize = createContextSummarizer('test-key', newSignal())
