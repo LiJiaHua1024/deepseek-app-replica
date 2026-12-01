@@ -602,19 +602,11 @@ export const mergeHistory = async (
 
     const result = await staging.commitMerge({ localOverrides, clearInBackground })
     const { activeId, sessionCache, sessionLoadErrors, sessionSaveErrors } = get()
-    const refreshedCache = { ...sessionCache }
     const updatedSet = new Set(result.updatedIds)
 
     for (const id of result.updatedIds) {
       unsavedSessions.delete(id)
       pendingFiles.delete(id)
-      if (Object.hasOwn(refreshedCache, id) || id === activeId) {
-        const refreshed = await db.loadSession(id)
-        if (refreshed) {
-          touchSession(id)
-          refreshedCache[id] = refreshed
-        }
-      }
     }
 
     const validIds = new Set(result.summaries.map((item) => item.id))
@@ -625,7 +617,9 @@ export const mergeHistory = async (
       ready: true,
       initError: false,
       sessions: sortSessions(result.summaries),
-      sessionCache: refreshedCache,
+      sessionCache: Object.fromEntries(
+        Object.entries(sessionCache).filter(([id]) => !updatedSet.has(id))
+      ),
       sessionLoadErrors: Object.fromEntries(
         Object.entries(sessionLoadErrors).filter(([id]) => !updatedSet.has(id))
       ),
@@ -633,6 +627,12 @@ export const mergeHistory = async (
         Object.entries(sessionSaveErrors).filter(([id]) => !updatedSet.has(id))
       ),
     })
+    // 提交后先移除旧快照，避免读取失败时下一次写入覆盖已合并的消息。
+    await Promise.all(
+      result.updatedIds
+        .filter((id) => id === activeId || Object.hasOwn(sessionCache, id))
+        .map(ensureSessionLoaded)
+    )
     trimSessionCache()
     return { added: result.added, merged: result.merged, unchanged: result.unchanged }
   } catch (error) {
