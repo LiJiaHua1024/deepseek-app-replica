@@ -476,218 +476,168 @@ export const beginStaging = async () => {
       localOverrides?: ReadonlyMap<string, { session: Session; files?: StoredFile[] }>
       clearInBackground?: boolean
     } = {}): Promise<MergeCommitResult> {
-      const { activeSummaryMap, existingFileIds, stagedSessionIds, stagedFileIds } =
-        await withHistory('readonly', async (tx, state) => {
-          if (state.importId !== importId) {
-            throw new Error('History import was replaced by another import')
-          }
-          const active = slots[state.slot]
-          const staged = slots[inactiveSlot(state.slot)]
-          const [activeSummaries, existingKeys, sessionKeys, fileKeys] = await Promise.all([
-            tx.objectStore(active.summaries).getAll(),
-            tx.objectStore(active.files).getAllKeys(),
-            tx.objectStore(staged.summaries).getAllKeys(),
-            tx.objectStore(staged.files).getAllKeys(),
-          ])
-          return {
-            activeSummaryMap: new Map(activeSummaries.map((item) => [item.id, item])),
-            existingFileIds: new Set(existingKeys),
-            stagedSessionIds: sessionKeys,
-            stagedFileIds: fileKeys,
-          }
-        })
-
-      const missingFileIds = stagedFileIds.filter((id) => !existingFileIds.has(id))
-      for (let i = 0; i < missingFileIds.length; i += MERGE_FILE_BATCH_SIZE) {
-        const batch = missingFileIds.slice(i, i + MERGE_FILE_BATCH_SIZE)
-        await withStaging(importId, async (tx, slot) => {
-          const activeFiles = tx.objectStore(slots[slot].files)
-          const stagedFiles = tx.objectStore(slots[inactiveSlot(slot)].files)
+      // 分批发出请求以限制内存占用，整个合并在同一事务中提交。
+      const { result, backgroundCleanup } = await withStaging(importId, async (tx, slot) => {
+        const active = slots[slot]
+        const inactive = inactiveSlot(slot)
+        const staged = slots[inactive]
+        const activeSessions = tx.objectStore(active.sessions)
+        const activeSummaries = tx.objectStore(active.summaries)
+        const activeFiles = tx.objectStore(active.files)
+        const stagedSessions = tx.objectStore(staged.sessions)
+        const stagedFiles = tx.objectStore(staged.files)
+        const [activeIndex, existingKeys, stagedSessionIds, stagedFileIds] = await Promise.all([
+          activeSummaries.getAll(),
+          activeFiles.getAllKeys(),
+          tx.objectStore(staged.summaries).getAllKeys(),
+          stagedFiles.getAllKeys(),
+        ])
+        const activeSummaryMap = new Map(activeIndex.map((item) => [item.id, item]))
+        const existingFileIds = new Set(existingKeys)
+        const missingFileIds = stagedFileIds.filter((id) => !existingFileIds.has(id))
+        for (let i = 0; i < missingFileIds.length; i += MERGE_FILE_BATCH_SIZE) {
+          const batch = missingFileIds.slice(i, i + MERGE_FILE_BATCH_SIZE)
           await Promise.all(
             batch.map(async (id) => {
-              if ((await activeFiles.getKey(id)) === undefined) {
-                const file = await stagedFiles.get(id)
-                if (file) {
-                  await activeFiles.put(file)
-                }
+              const file = await stagedFiles.get(id)
+              if (file) {
+                await activeFiles.put(file)
               }
             })
           )
-        })
-      }
-
-      const newIds: string[] = []
-      const overlapIds: string[] = []
-      for (const id of stagedSessionIds) {
-        if (activeSummaryMap.has(id) || localOverrides?.has(id)) {
-          overlapIds.push(id)
-        } else {
-          newIds.push(id)
         }
-      }
 
-      const overrideFiles = overlapIds.flatMap((id) => localOverrides?.get(id)?.files ?? [])
-      for (let i = 0; i < overrideFiles.length; i += MERGE_FILE_BATCH_SIZE) {
-        const batch = overrideFiles.slice(i, i + MERGE_FILE_BATCH_SIZE)
-        await withStaging(importId, async (tx, slot) => {
-          const activeFiles = tx.objectStore(slots[slot].files)
+        const newIds: string[] = []
+        const overlapIds: string[] = []
+        for (const id of stagedSessionIds) {
+          if (activeSummaryMap.has(id) || localOverrides?.has(id)) {
+            overlapIds.push(id)
+          } else {
+            newIds.push(id)
+          }
+        }
+
+        const overrideFiles = overlapIds.flatMap((id) => localOverrides?.get(id)?.files ?? [])
+        for (let i = 0; i < overrideFiles.length; i += MERGE_FILE_BATCH_SIZE) {
+          const batch = overrideFiles.slice(i, i + MERGE_FILE_BATCH_SIZE)
           await Promise.all(batch.map((file) => activeFiles.put(file)))
-        })
-      }
+        }
 
-      let added = 0
-      let merged = 0
-      let unchanged = 0
-      const updatedIds: string[] = []
-
-      for (let i = 0; i < newIds.length; i += MERGE_ADD_BATCH_SIZE) {
-        const batch = newIds.slice(i, i + MERGE_ADD_BATCH_SIZE)
-        await withStaging(importId, async (tx, slot) => {
-          const active = slots[slot]
-          const staged = slots[inactiveSlot(slot)]
-          const activeSessions = tx.objectStore(active.sessions)
-          const activeSummaries = tx.objectStore(active.summaries)
-          const activeFiles = tx.objectStore(active.files)
-          const stagedSessions = tx.objectStore(staged.sessions)
-          await Promise.all(
-            batch.map(async (id) => {
-              const incoming = await stagedSessions.get(id)
-              if (!incoming) {
-                throw new Error(`Staged session disappeared: ${id}`)
-              }
-              const missingMimeIds = new Set<string>()
-              for (const message of incoming.messages) {
-                if (message.role === 'user') {
-                  for (const file of message.files) {
-                    if (file.isImage && !file.mimeType) {
-                      missingMimeIds.add(file.id)
-                    }
+        const readStagedSession = async (id: string) => {
+          const session = await stagedSessions.get(id)
+          if (!session) {
+            throw new Error(`Staged session disappeared: ${id}`)
+          }
+          return session
+        }
+        const saveMergedSession = async (session: Session) => {
+          const summary = storedSummary(session)
+          await Promise.all([activeSessions.put(session), activeSummaries.put(summary)])
+          activeSummaryMap.set(session.id, summary)
+        }
+        const getFileTypes = async (sessions: Session[], imagesOnly: boolean) => {
+          const ids = new Set<string>()
+          for (const session of sessions) {
+            for (const message of session.messages) {
+              if (message.role === 'user') {
+                for (const file of message.files) {
+                  if (!file.mimeType && (!imagesOnly || file.isImage)) {
+                    ids.add(file.id)
                   }
                 }
               }
-              if (missingMimeIds.size > 0) {
-                const fileTypes = new Map<string, string>()
-                await Promise.all(
-                  [...missingMimeIds].map(async (fileId) => {
-                    const file = await activeFiles.get(fileId)
-                    if (file?.blob.type) {
-                      fileTypes.set(fileId, file.blob.type)
-                    }
-                  })
-                )
-                if (fileTypes.size > 0) {
-                  for (const message of incoming.messages) {
-                    if (message.role === 'user') {
-                      for (const file of message.files) {
-                        if (!file.mimeType) {
-                          file.mimeType = fileTypes.get(file.id) ?? ''
-                        }
+            }
+          }
+          const types = new Map<string, string>()
+          await Promise.all(
+            [...ids].map(async (id) => {
+              const file = await activeFiles.get(id)
+              if (file?.blob.type) {
+                types.set(id, file.blob.type)
+              }
+            })
+          )
+          return types
+        }
+
+        let added = 0
+        let merged = 0
+        let unchanged = 0
+        const updatedIds: string[] = []
+        for (let i = 0; i < newIds.length; i += MERGE_ADD_BATCH_SIZE) {
+          const batch = newIds.slice(i, i + MERGE_ADD_BATCH_SIZE)
+          await Promise.all(
+            batch.map(async (id) => {
+              const incoming = await readStagedSession(id)
+              const fileTypes = await getFileTypes([incoming], true)
+              if (fileTypes.size > 0) {
+                for (const message of incoming.messages) {
+                  if (message.role === 'user') {
+                    for (const file of message.files) {
+                      if (!file.mimeType) {
+                        file.mimeType = fileTypes.get(file.id) ?? ''
                       }
                     }
                   }
                 }
               }
-              const summary = storedSummary(incoming)
-              await Promise.all([activeSessions.put(incoming), activeSummaries.put(summary)])
-              activeSummaryMap.set(id, summary)
+              await saveMergedSession(incoming)
               added += 1
             })
           )
-        })
-      }
+        }
 
-      for (let i = 0; i < overlapIds.length; i += MERGE_OVERLAP_BATCH_SIZE) {
-        const batch = overlapIds.slice(i, i + MERGE_OVERLAP_BATCH_SIZE)
-        await withStaging(importId, async (tx, slot) => {
-          const active = slots[slot]
-          const staged = slots[inactiveSlot(slot)]
-          const activeSessions = tx.objectStore(active.sessions)
-          const activeSummaries = tx.objectStore(active.summaries)
-          const activeFiles = tx.objectStore(active.files)
-          const stagedSessions = tx.objectStore(staged.sessions)
+        for (let i = 0; i < overlapIds.length; i += MERGE_OVERLAP_BATCH_SIZE) {
+          const batch = overlapIds.slice(i, i + MERGE_OVERLAP_BATCH_SIZE)
           await Promise.all(
             batch.map(async (id) => {
-              const incoming = await stagedSessions.get(id)
-              if (!incoming) {
-                throw new Error(`Staged session disappeared: ${id}`)
-              }
+              const incoming = await readStagedSession(id)
               const override = localOverrides?.get(id)
               const local = override?.session ?? (await activeSessions.get(id))
               if (!local) {
-                const summary = storedSummary(incoming)
-                await Promise.all([activeSessions.put(incoming), activeSummaries.put(summary)])
-                activeSummaryMap.set(id, summary)
+                await saveMergedSession(incoming)
                 added += 1
                 updatedIds.push(id)
                 return
               }
-              const neededFileIds = new Set<string>()
-              for (const session of [local, incoming]) {
-                for (const message of session.messages) {
-                  if (message.role === 'user') {
-                    for (const file of message.files) {
-                      if (!file.mimeType) {
-                        neededFileIds.add(file.id)
-                      }
-                    }
-                  }
-                }
-              }
-              const fileTypes = new Map<string, string>()
-              if (neededFileIds.size > 0) {
-                await Promise.all(
-                  [...neededFileIds].map(async (fileId) => {
-                    const stored = await activeFiles.get(fileId)
-                    if (stored?.blob.type) {
-                      fileTypes.set(fileId, stored.blob.type)
-                    }
-                  })
-                )
-              }
+              const fileTypes = await getFileTypes([local, incoming], false)
               const result = mergeSessions(local, incoming, { fileTypes })
               if (result.changed || override) {
-                const summary = storedSummary(result.session)
-                await Promise.all([
-                  activeSessions.put(result.session),
-                  activeSummaries.put(summary),
-                ])
-                activeSummaryMap.set(id, summary)
-                if (result.changed) {
-                  merged += 1
-                } else {
-                  unchanged += 1
-                }
+                await saveMergedSession(result.session)
                 updatedIds.push(id)
+              }
+              if (result.changed) {
+                merged += 1
               } else {
                 unchanged += 1
               }
             })
           )
-        })
-      }
+        }
 
-      const backgroundCleanup =
-        clearInBackground && stagedSessionIds.length + stagedFileIds.length > CLEANUP_BATCH_SIZE
-      await withStaging(importId, async (tx, slot) => {
-        const inactive = inactiveSlot(slot)
+        const backgroundCleanup =
+          clearInBackground && stagedSessionIds.length + stagedFileIds.length > CLEANUP_BATCH_SIZE
         if (backgroundCleanup) {
           await tx.objectStore('historyCleanup').put({ slot: inactive, importId }, 'retired')
         } else {
           await clearSlot(tx, inactive)
         }
         await setHistoryState(tx, { slot })
+        return {
+          backgroundCleanup,
+          result: {
+            summaries: [...activeSummaryMap.values()].map(toSessionSummary),
+            added,
+            merged,
+            unchanged,
+            updatedIds,
+          },
+        }
       })
       if (backgroundCleanup) {
         scheduleRetiredCleanup()
       }
-
-      return {
-        summaries: [...activeSummaryMap.values()].map(toSessionSummary),
-        added,
-        merged,
-        unchanged,
-        updatedIds,
-      }
+      return result
     },
     async discard() {
       await withHistory('readwrite', async (tx, state) => {
@@ -769,11 +719,7 @@ export const openLegacyHistory = async () => {
     const { sessions, summaries, files } = slots[slot]
     const keys = async (name: typeof sessions | typeof summaries | typeof files) =>
       db.objectStoreNames.contains(name)
-        ? await withTimeout(
-            db.getAllKeys(name),
-            15_000,
-            `Timed out listing legacy store: ${name}`
-          )
+        ? await withTimeout(db.getAllKeys(name), 15_000, `Timed out listing legacy store: ${name}`)
         : []
     return {
       close: () => db.close(),
@@ -787,10 +733,7 @@ export const openLegacyHistory = async () => {
         }
         const tx = db.transaction(sessions, 'readonly')
         const store = tx.objectStore(sessions)
-        const [results] = await Promise.all([
-          Promise.all(ids.map((id) => store.get(id))),
-          tx.done,
-        ])
+        const [results] = await Promise.all([Promise.all(ids.map((id) => store.get(id))), tx.done])
         return results
       },
       session: (id: string) => db.get(sessions, id),
