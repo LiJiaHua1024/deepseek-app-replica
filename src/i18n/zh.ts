@@ -65,7 +65,7 @@ export const zh = {
     '检测到浏览器存储被清空，已暂停保存。可先导出仍可读取的对话，再重新打开页面',
   storageMigrationRecovered: '已从本机旧备份恢复 {count} 条对话',
   storageMigrationIncomplete:
-    '已保留旧存储。{missing} 条对话无法恢复，{unverified} 条镜像记录无法核对',
+    '已保留旧存储。{missing} 条对话和 {missingFiles} 个附件原件无法恢复，{unverified} 条镜像记录无法核对',
   storageMigrationReading: '正在读取旧版历史记录...',
   storageMigrationSessions: '正在迁移本地对话（{done}/{total}）...',
   storageMigrationFiles: '正在迁移本地附件（{done}/{total}）...',

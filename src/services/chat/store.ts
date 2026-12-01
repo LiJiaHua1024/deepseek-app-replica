@@ -366,11 +366,12 @@ if (typeof window !== 'undefined') {
     set({ storageAlert: { key: 'storageResetDuringUse' } })
   })
   window.addEventListener('chat-storage-migrated', (event) => {
-    const { recovered, missing, unverified } = (event as CustomEvent<MigrationNotice>).detail
+    const { recovered, missing, unverified, missingFiles } = (event as CustomEvent<MigrationNotice>)
+      .detail
     set({
       storageAlert:
-        missing || unverified
-          ? { key: 'storageMigrationIncomplete', params: { missing, unverified } }
+        missing || unverified || missingFiles
+          ? { key: 'storageMigrationIncomplete', params: { missing, unverified, missingFiles } }
           : { key: 'storageMigrationRecovered', params: { count: recovered } },
     })
   })
