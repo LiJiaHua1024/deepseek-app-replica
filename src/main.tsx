@@ -6,6 +6,7 @@ import { App } from './app/App.js'
 import { android } from './app/android.js'
 import { setupTheme } from './app/theme.js'
 import { ensureKatex } from './services/markdown/katex.js'
+import { refreshSystemLocale } from './services/settings.js'
 import './app/theme.css'
 import './app/global.css'
 import './app/android.css'
@@ -46,5 +47,6 @@ if (android) {
   }
 }
 setupTheme()
+window.addEventListener('languagechange', refreshSystemLocale)
 
 createRoot(document.getElementById('root') as HTMLElement).render(<App />)

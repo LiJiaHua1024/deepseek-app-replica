@@ -70,6 +70,25 @@
   height: 22px;
 }
 
+[data-android][dir='rtl'] .header {
+  padding-right: 3.2889px;
+  padding-left: 0;
+}
+
+[data-android][dir='rtl'] .menu svg {
+  transform: translateY(0.5px) scaleX(-1);
+}
+
+[data-android][dir='rtl'] .title {
+  margin-right: 9.2111px;
+  margin-left: 12px;
+}
+
+[data-android][dir='rtl'] .sound {
+  margin-right: auto;
+  margin-left: 4.5px;
+}
+
 .selectAll {
   display: inline-flex;
   align-items: center;

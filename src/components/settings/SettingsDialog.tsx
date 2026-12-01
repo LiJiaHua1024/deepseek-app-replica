@@ -15,6 +15,7 @@ import {
   BackupError,
   clearHistory,
   exportHistory,
+  formatExportFailure,
   formatExportWarning,
   formatImportResult,
   importHistory,
@@ -33,6 +34,7 @@ import {
   type ThemePreference,
 } from '../../services/settings.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
+import { localeOptions, type LocalePreference } from '../../i18n/locale.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
@@ -301,18 +303,18 @@ const LocationSetting = () => {
 
 const LocaleSetting = () => {
   const t = useTranslate()
-  const locale = useSettings((state) => state.locale)
+  const localePreference = useSettings((state) => state.localePreference)
   return (
     <SettingCell
       label={t('settingsLocalePreference')}
       status={null}
       action={
-        <Select
+        <Select<LocalePreference>
           ariaLabel={t('settingsLocalePreference')}
-          value={locale}
+          value={localePreference}
           options={[
-            { value: 'zh-CN', label: t('settingsLocaleZhCN'), lang: 'zh-CN' },
-            { value: 'en-US', label: t('settingsLocaleEnUS'), lang: 'en' },
+            { value: 'system', label: t('settingsLocaleSystem') },
+            ...localeOptions.map(({ id, ...option }) => ({ value: id, ...option })),
           ]}
           onChange={setLocale}
         />
@@ -464,17 +466,7 @@ const ThemeSetting = () => {
   )
 }
 
-/** `reason` 为失败原因的文案 key，展示时按当前语言翻译后填入 `message` 参数。 */
-type Status = (TranslationMessage & { error?: boolean; reason?: TranslationKey }) | null
-
-/** 导出失败附带原因：预期的错误用对应文案作原因，其他错误用错误信息。 */
-const errorStatus = (key: TranslationKey, error: unknown): Status => ({
-  key,
-  ...(error instanceof BackupError
-    ? { reason: error.key }
-    : { params: { message: error instanceof Error ? error.message : String(error) } }),
-  error: true,
-})
+type Status = (TranslationMessage & { error?: boolean }) | null
 
 const SettingCell = ({
   label,
@@ -496,9 +488,7 @@ const SettingCell = ({
         <div className={styles.label}>{label}</div>
         {status || description ? (
           <div className={clsx(styles.description, status?.error && styles.error)}>
-            {status
-              ? t(status.key, status.reason ? { message: t(status.reason) } : status.params)
-              : description}
+            {status ? t(status.key, status.params) : description}
           </div>
         ) : null}
       </div>
@@ -621,7 +611,7 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch (error) {
-      setStatus(errorStatus('historyExportFailed', error))
+      setStatus({ ...formatExportFailure(error), error: true })
     } finally {
       setBusy(false)
     }

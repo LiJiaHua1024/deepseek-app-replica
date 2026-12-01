@@ -2,6 +2,7 @@ import '@formatjs/intl-locale/polyfill.js'
 import '@formatjs/intl-displaynames/polyfill.js'
 import '@formatjs/intl-displaynames/locale-data/en.js'
 import '@formatjs/intl-displaynames/locale-data/zh.js'
+import type { Locale } from '../i18n/locale.js'
 import { cityNames, regionCodes, regionNameOverrides, provinceNames } from './locationData.js'
 
 export { regionCodes } from './locationData.js'
@@ -21,15 +22,25 @@ export type UserLocation = {
 }
 
 const regions = new Set(regionCodes)
-const regionNames = {
-  'zh-CN': new Intl.DisplayNames(['zh-CN'], { type: 'region' }),
-  'en-US': new Intl.DisplayNames(['en-US'], { type: 'region' }),
-}
+const regionNames = new Map<Locale, Intl.DisplayNames>()
 
-export const getRegionName = (code: string, locale: 'zh-CN' | 'en-US'): string =>
-  regions.has(code)
-    ? (regionNameOverrides[locale][code] ?? regionNames[locale].of(code) ?? code)
-    : ''
+export const getRegionName = (code: string, locale: Locale): string => {
+  if (!regions.has(code)) {
+    return ''
+  }
+  if (locale === 'zh-CN' || locale === 'en-US') {
+    const override = regionNameOverrides[locale][code]
+    if (override) {
+      return override
+    }
+  }
+  let names = regionNames.get(locale)
+  if (!names) {
+    names = new Intl.DisplayNames([locale, 'en-US'], { type: 'region' })
+    regionNames.set(locale, names)
+  }
+  return names.of(code) ?? code
+}
 
 export const normalizeLocation = (value: unknown): UserLocation | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

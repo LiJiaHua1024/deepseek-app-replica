@@ -118,6 +118,18 @@
   }
 }
 
+[data-android][dir='rtl'] .item {
+  .action {
+    left: 4px;
+    right: auto;
+  }
+
+  &.active .title {
+    margin-right: 0;
+    margin-left: 44.8px;
+  }
+}
+
 /* 与官方 ChatSessionItem 深色模式 0.06f 按压反馈和深蓝高亮对齐 */
 [data-android] [data-ds-dark-theme] .item {
   --android-item-press-bg: rgba(255, 255, 255, 0.06);

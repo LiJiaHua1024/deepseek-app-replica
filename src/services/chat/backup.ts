@@ -1,7 +1,8 @@
 import { formatDate } from '../../utils/format.js'
-import { translate, type TranslationMessage } from '../../i18n/index.js'
+import type { TranslationMessage } from '../../i18n/index.js'
 import { useSettings } from '../settings.js'
 import * as db from './db.js'
+import { BackupError } from './history/errors.js'
 import type { ArchiveProgress, ImportMode } from './history/importArchive.js'
 import { mergeHistory, replaceHistory, useChatStore } from './store.js'
 import type { Session } from './types.js'
@@ -76,6 +77,11 @@ export const formatExportWarning = ({
   return undefined
 }
 
+export const formatExportFailure = (error: unknown): TranslationMessage => ({
+  key: 'historyExportFailed',
+  params: { message: { key: error instanceof BackupError ? error.key : 'unknownError' } },
+})
+
 /** 确认导入后调用：支持合并（默认）或覆盖。先校验 ZIP 并写入暂存，通过后再提交。 */
 export const importHistory = (
   file: File,
@@ -104,10 +110,10 @@ export const importHistory = (
         return
       }
       const seconds = Math.ceil((elapsed * (1 - fraction)) / fraction / 1000)
-      const eta =
+      const eta: TranslationMessage =
         seconds < 60
-          ? translate('historyImportEtaSeconds', { seconds })
-          : translate('historyImportEtaMinutes', { minutes: Math.ceil(seconds / 60) })
+          ? { key: 'historyImportEtaSeconds', params: { seconds } }
+          : { key: 'historyImportEtaMinutes', params: { minutes: Math.ceil(seconds / 60) } }
       onProgress({ key: 'historyImportProgressEta', params: { ...params, eta } })
     }
 

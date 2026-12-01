@@ -1,11 +1,11 @@
 import { create } from 'zustand'
 import { android } from '../app/android.js'
+import { getSystemLocale, isLocale, type Locale, type LocalePreference } from '../i18n/locale.js'
 import { DEFAULT_CHAT_CONFIG, readChatConfig, type ChatConfig } from './api/chatConfig.js'
 import type { TtsVoice } from './api/speech.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
-export type Locale = 'zh-CN' | 'en-US'
-export type LocalePreference = Locale | 'system'
+export type { Locale, LocalePreference } from '../i18n/locale.js'
 
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
@@ -95,14 +95,11 @@ export const isChineseBrowser = (): boolean =>
 
 const initialLocalePreference = (): LocalePreference => {
   const saved = read(KEYS.locale)
-  if (saved === 'zh-CN' || saved === 'en-US') {
-    return saved
-  }
-  return 'system'
+  return isLocale(saved) ? saved : 'system'
 }
 
 const resolveLocale = (preference: LocalePreference): Locale =>
-  preference === 'system' ? (isChineseBrowser() ? 'zh-CN' : 'en-US') : preference
+  preference === 'system' ? getSystemLocale() : preference
 
 const initialFontSize = () => {
   const saved = read(KEYS.fontSize)
@@ -184,6 +181,16 @@ export const setPinnedSessions = (pinnedSessions: string[]) => {
 export const setLocale = (localePreference: LocalePreference) => {
   write(KEYS.locale, localePreference)
   useSettings.setState({ localePreference, locale: resolveLocale(localePreference) })
+}
+
+export const refreshSystemLocale = () => {
+  const { locale, localePreference } = useSettings.getState()
+  if (localePreference === 'system') {
+    const systemLocale = getSystemLocale()
+    if (locale !== systemLocale) {
+      useSettings.setState({ locale: systemLocale })
+    }
+  }
 }
 
 export const setFontSize = (fontSize: number | null) => {

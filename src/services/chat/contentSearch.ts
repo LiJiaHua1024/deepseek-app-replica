@@ -1,4 +1,5 @@
 import type { Locale } from '../settings.js'
+import { getTranslate } from '../../i18n/index.js'
 import { buildMessageVersions, getReachableMessageIds, normalizeSession } from './branches.js'
 import { scanSessions } from './db.js'
 import type { AssistantMessage, Session, SessionSummary } from './types.js'
@@ -373,12 +374,20 @@ export const searchLocalHistory = async (
   return ranked.map((entry) => entry.item)
 }
 
-const enMonthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
-const enMonthDayYear = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-})
+const searchDateFormats = new Map<Locale, [Intl.DateTimeFormat, Intl.DateTimeFormat]>()
+
+const getSearchDateFormats = (locale: Locale) => {
+  let formats = searchDateFormats.get(locale)
+  if (!formats) {
+    const month = locale.startsWith('zh-') ? 'long' : 'short'
+    formats = [
+      new Intl.DateTimeFormat(locale, { month, day: 'numeric' }),
+      new Intl.DateTimeFormat(locale, { month, day: 'numeric', year: 'numeric' }),
+    ]
+    searchDateFormats.set(locale, formats)
+  }
+  return formats
+}
 
 const startOfLocalDay = (time: number) => new Date(time).setHours(0, 0, 0, 0)
 
@@ -391,17 +400,12 @@ export const formatSearchDate = (timestamp: number, now: number, locale: Locale)
   const nowDate = new Date(now)
   const dayDiff = Math.round((startOfLocalDay(now) - startOfLocalDay(timestamp)) / DAY)
   if (dayDiff === 0) {
-    return locale === 'zh-CN' ? '今天' : 'Today'
+    return getTranslate(locale)('sessionHistoryTimelineLabelToday')
   }
   if (dayDiff === 1) {
-    return locale === 'zh-CN' ? '昨天' : 'Yesterday'
+    return getTranslate(locale)('sessionHistoryTimelineLabelYesterday')
   }
-  if (date.getFullYear() === nowDate.getFullYear()) {
-    return locale === 'zh-CN'
-      ? `${date.getMonth() + 1}月${date.getDate()}日`
-      : enMonthDay.format(date)
-  }
-  return locale === 'zh-CN'
-    ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
-    : enMonthDayYear.format(date)
+  return getSearchDateFormats(locale)[date.getFullYear() === nowDate.getFullYear() ? 0 : 1].format(
+    date
+  )
 }

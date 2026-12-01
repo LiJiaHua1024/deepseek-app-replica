@@ -192,6 +192,7 @@
 }
 
 .ds-markdown pre {
+  direction: ltr;
   margin: 16px 0;
   font-family: var(--ds-font-family-code);
   overflow: auto;

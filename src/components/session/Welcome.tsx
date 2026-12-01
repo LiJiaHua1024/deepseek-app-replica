@@ -21,15 +21,11 @@ export const Welcome = () => {
   const androidMessages = useAndroidWelcomeMessages()
   const [hasPhotoSuggestions, setHasPhotoSuggestions] = useState(false)
   const [coldStart] = useState(coldStartGreetingPending)
-  const [greeting] = useState(() => {
-    if (!android) {
-      return t('welcomeMessageChat250808')
-    }
-    if (coldStart) {
-      return coldStartGreeting
-    }
-    return androidMessages[Math.floor(Math.random() * androidMessages.length)]
-  })
+  const [greetingSample] = useState(Math.random)
+  const androidGreeting = coldStart
+    ? coldStartGreeting
+    : androidMessages?.[Math.floor(greetingSample * androidMessages.length)]
+  const greeting = (android && androidGreeting) || t('welcomeMessageChat250808')
   useEffect(() => {
     if (android) {
       coldStartGreetingPending = false

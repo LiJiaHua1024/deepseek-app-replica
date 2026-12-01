@@ -83,7 +83,7 @@ node scripts/test-android-onboarding.mjs emulator-5554
 │   ├── app/            # 应用整体布局、主题体系与 Android 平台适配
 │   ├── components/     # UI 组件库（聊天流、输入框、搜索抽屉、设置面板等）
 │   ├── services/       # 业务逻辑（API 请求、流式解析、会话存储与备份）
-│   ├── i18n/           # 多语言文案（中/英）
+│   ├── i18n/           # 界面语言及 DeepSeek Android 翻译资源
 │   └── utils/          # 通用工具函数
 ├── rspack.config.ts    # Rspack 打包配置
 └── package.json        # 项目配置与脚本入口

@@ -23,7 +23,7 @@ export const ApiKeyScreen = () => {
         <img className={styles.whale} src={whale} alt="" />
         <h1>{t('apiKeyStart')}</h1>
         <input
-          aria-label="DeepSeek API Key"
+          aria-label={t('apiKeyPlaceholder')}
           aria-invalid={Boolean(form.error)}
           type="password"
           autoComplete="off"

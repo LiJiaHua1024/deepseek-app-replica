@@ -28,7 +28,12 @@
   --drawer-progress: 0;
   --drawer-radius: 0px;
   --drawer-transition: 150ms cubic-bezier(0.18, 0.23, 0.32, 1);
+  --drawer-direction: 1;
   touch-action: pan-y;
+}
+
+[data-android][dir='rtl'] .frame {
+  --drawer-direction: -1;
 }
 
 /* 与官方 Android 端一致：抽屉宽度上限为 326dp（窄屏手机保持 calc(100% - 79.6px)） */
@@ -66,7 +71,9 @@
 
 [data-android] .frame[data-drawer-layout='modal'][data-drawer-open='true'],
 [data-android] .frame[data-drawer-layout='modal'][data-drawer-dragging] {
-  --drawer-transform: translateX(calc(var(--drawer-edge) * var(--drawer-progress)))
+  --drawer-transform: translateX(
+      calc(var(--drawer-edge) * var(--drawer-progress) * var(--drawer-direction))
+    )
     scale(calc(1 - 0.0504 * var(--drawer-progress)));
 }
 
@@ -97,7 +104,7 @@
   inset: 0;
   z-index: 1;
   border-radius: 36px;
-  box-shadow: -7px 3px 33px rgb(0 0 0 / 0.12);
+  box-shadow: calc(-7px * var(--drawer-direction)) 3px 33px rgb(0 0 0 / 0.12);
   opacity: var(--drawer-progress);
   visibility: hidden;
   pointer-events: none;
@@ -176,6 +183,11 @@
 
 [data-android] .frame[data-drawer-layout='side'][data-drawer-open='true'] .main {
   padding-left: 326px;
+}
+
+[data-android][dir='rtl'] .frame[data-drawer-layout='side'][data-drawer-open='true'] .main {
+  padding-left: 0;
+  padding-right: 326px;
 }
 
 .saveError {

@@ -43,9 +43,11 @@ function releaseVelocity(samples: Sample[], time: number) {
 
 export const useAndroidDrawerGesture = (
   frameRef: RefObject<HTMLDivElement | null>,
-  enabled: boolean
+  enabled: boolean,
+  direction: 'rtl' | 'ltr'
 ) => {
   const gesture = useRef<Gesture | null>(null)
+  const sign = direction === 'rtl' ? -1 : 1
 
   useEffect(() => {
     const frame = frameRef.current
@@ -74,7 +76,7 @@ export const useAndroidDrawerGesture = (
       clearDrag()
       frame.removeEventListener('touchmove', onTouchMove, { capture: true })
     }
-  }, [enabled, frameRef])
+  }, [enabled, frameRef, direction])
 
   const onPointerDownCapture = (event: PointerEvent<HTMLDivElement>) => {
     const target = event.target instanceof Element ? event.target : null
@@ -106,7 +108,7 @@ export const useAndroidDrawerGesture = (
       return
     }
     const frame = event.currentTarget
-    const dx = event.clientX - drag.x
+    const dx = (event.clientX - drag.x) * sign
     const horizontal = Math.abs(dx)
     for (const sample of event.nativeEvent.getCoalescedEvents?.() ?? []) {
       recordSample(drag.samples, sample.clientX, sample.timeStamp)
@@ -140,7 +142,11 @@ export const useAndroidDrawerGesture = (
         return
       }
       // 动画未结束时，从手指接管这一刻的实际位置继续。
-      start = clamp((main.getBoundingClientRect().left - frame.getBoundingClientRect().left) / edge)
+      const mainRect = main.getBoundingClientRect()
+      const frameRect = frame.getBoundingClientRect()
+      const offset =
+        direction === 'rtl' ? frameRect.right - mainRect.right : mainRect.left - frameRect.left
+      start = clamp(offset / edge)
       if ((start <= 0.001 && dx < 0) || (start >= 0.999 && dx > 0)) {
         return
       }
@@ -166,7 +172,7 @@ export const useAndroidDrawerGesture = (
       return
     }
     const frame = event.currentTarget
-    const velocity = releaseVelocity(drag.samples, event.timeStamp)
+    const velocity = releaseVelocity(drag.samples, event.timeStamp) * sign
     const flick = Math.abs(velocity) >= minFlingVelocity
     const open = cancelled ? drag.startedOpen : flick ? velocity > 0 : drag.current >= 0.5
     frame.dataset.drawerOpen = String(open)

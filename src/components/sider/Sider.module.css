@@ -143,7 +143,7 @@
   border-radius: 12px;
   background: none;
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   user-select: none;
   outline: none;
@@ -211,6 +211,12 @@
   z-index: 799;
 }
 
+[dir='rtl'] .drawer,
+[dir='rtl'] .collapsed {
+  left: auto;
+  right: 0;
+}
+
 .mobile {
   width: 300px;
   max-width: calc(100vw - 48px);
@@ -247,7 +253,7 @@
   width: var(--drawer-edge);
   padding-top: var(--android-status-inset, 0px);
   background: var(--dsw-alias-bg-base);
-  transform: translateX(calc((var(--drawer-progress) - 1) * 100%));
+  transform: translateX(calc((var(--drawer-progress) - 1) * 100% * var(--drawer-direction)));
   visibility: hidden;
   transition:
     transform var(--drawer-transition),
@@ -277,6 +283,11 @@
   left: var(--drawer-edge);
 }
 
+[data-android][dir='rtl'] .drawerMask {
+  left: 0;
+  right: var(--drawer-edge);
+}
+
 /* Android 横屏/平板（>= 840px）：左侧 326dp 固定分栏，纯 GPU transform 滑动避免连点触发布局重排 */
 [data-android] [data-drawer-layout='side'] .drawer {
   position: absolute;
@@ -290,7 +301,7 @@
   padding-top: var(--android-status-inset, 0px);
   padding-bottom: var(--android-button-nav-inset, 0px);
   border-right: 1px solid transparent;
-  transform: translateX(-100%);
+  transform: translateX(calc(-100% * var(--drawer-direction)));
   visibility: hidden;
   pointer-events: none;
   will-change: auto;
@@ -309,6 +320,17 @@
     transform 220ms cubic-bezier(0.2, 0, 0, 1),
     border-right-color 220ms cubic-bezier(0.2, 0, 0, 1),
     visibility 0s;
+}
+
+[data-android][dir='rtl'] [data-drawer-layout='side'] .drawer {
+  left: auto;
+  right: 0;
+  border-right: 0;
+  border-left: 1px solid transparent;
+}
+
+[data-android][dir='rtl'] [data-drawer-layout='side'][data-drawer-open='true'] .drawer {
+  border-left-color: var(--dsw-alias-border-l2);
 }
 
 [data-android] [data-drawer-layout='side'] .drawer::after {
@@ -423,6 +445,16 @@
   }
 }
 
+[data-android][dir='rtl'] .mobile .sectionHeader {
+  margin-left: 0;
+  margin-right: 20.6222px;
+}
+
+[dir='rtl'] .selectChats {
+  left: 7.4667px;
+  right: auto;
+}
+
 .selectionHeader {
   display: flex;
   justify-content: space-between;
@@ -483,7 +515,7 @@
   color: var(--dsw-alias-label-tertiary);
   background: var(--dsw-alias-bg-skeleton);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   outline: none;
   user-select: none;

@@ -656,6 +656,11 @@
   margin-left: auto;
 }
 
+[dir='rtl'] .right {
+  margin-right: auto;
+  margin-left: 0;
+}
+
 [data-android] .androidToolButton {
   position: relative;
   width: 32px;

@@ -1,7 +1,7 @@
 import { getRegionName, provinces, type UserLocation } from '../location.js'
 import type { Locale } from '../settings.js'
+import { localeLabels } from '../../i18n/localeLabels.js'
 import { formatDate } from '../../utils/format.js'
-import { translate } from '../../i18n/index.js'
 
 const locationName = (location: UserLocation | null, locale: Locale): string => {
   if (!location) {
@@ -25,6 +25,6 @@ export const createLatestReminder = (
     new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(now),
     locationName(location, locale),
     'Web',
-    translate('latestReminderLanguage'),
+    locale === 'zh-CN' ? '中文' : localeLabels[locale],
   ].join(',')
 }

@@ -77,8 +77,9 @@ export const createSettingsPageMotion = (
   previous: HTMLElement | null
 ) => {
   const timing = { duration: timeline, fill: 'both' } as const
-  const right = `translateX(${distance}px)`
-  const left = `translateX(${-distance}px)`
+  const shift = getComputedStyle(page).direction === 'rtl' ? -distance : distance
+  const towardEnd = `translateX(${shift}px)`
+  const towardStart = `translateX(${-shift}px)`
   const rest = 'translateX(0)'
   let animations: Animation[] = []
   let direction: Direction | undefined
@@ -124,8 +125,8 @@ export const createSettingsPageMotion = (
         ),
         content.animate(
           returning
-            ? firstPhase('transform', rest, right, slideOut)
-            : secondPhase('transform', right, rest, slideIn),
+            ? firstPhase('transform', rest, towardEnd, slideOut)
+            : secondPhase('transform', towardEnd, rest, slideIn),
           timing
         ),
       ]
@@ -133,8 +134,8 @@ export const createSettingsPageMotion = (
         created.push(
           previous.animate(
             returning
-              ? secondPhase('transform', left, rest, slideIn)
-              : firstPhase('transform', rest, left, slideOut),
+              ? secondPhase('transform', towardStart, rest, slideIn)
+              : firstPhase('transform', rest, towardStart, slideOut),
             timing
           )
         )
