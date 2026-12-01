@@ -381,8 +381,8 @@ const sanitizeLegacySession = (id: string, value: unknown): Session | undefined 
 }
 
 const readMirrorSession = (id: string): Session | undefined => {
-  const bytes = readMirror(`sessions/${id}.json`)
   try {
+    const bytes = readMirror(`sessions/${id}.json`)
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const text = bytes.map((part) => decoder.decode(part, { stream: true })).join('')
     const parsed = JSON.parse(text + decoder.decode()) as { id?: unknown } | null
@@ -708,9 +708,13 @@ const migrate = async () => {
         }
       }
       if (!file && mirrorFiles.has(id)) {
-        const blob = new Blob(readMirror(`files/${id}.bin`), { type: referenced.get(id) ?? '' })
-        file = { id, blob }
-        fromMirror = true
+        try {
+          const blob = new Blob(readMirror(`files/${id}.bin`), { type: referenced.get(id) ?? '' })
+          file = { id, blob }
+          fromMirror = true
+        } catch (error) {
+          reportStorageError('read legacy attachment from mirror')(error)
+        }
       }
       if (!file) {
         failedFiles += 1
