@@ -69,3 +69,65 @@
   width: 22px;
   height: 22px;
 }
+
+.selectAll {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  margin-left: 18.7px;
+  padding: 0 12px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+
+.selectAllCircle {
+  position: relative;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid #c5c7cc;
+  border-radius: 50%;
+}
+
+[data-ds-dark-theme] .selectAllCircle {
+  border-color: #5e6063;
+}
+
+.selectAll[aria-checked='true'] .selectAllCircle {
+  border-color: #426efe;
+  background-color: #426efe;
+}
+
+[data-ds-dark-theme] .selectAll[aria-checked='true'] .selectAllCircle {
+  border-color: #507bf2;
+  background-color: #507bf2;
+}
+
+.selectAll[aria-checked='true'] .selectAllCircle::after {
+  content: '';
+  position: absolute;
+  top: 4.5px;
+  left: 4.5px;
+  width: 8px;
+  height: 4.5px;
+  border-bottom: 2px solid #fff;
+  border-left: 2px solid #fff;
+  transform: rotate(-45deg);
+}
+
+[data-no-flex-gap] .selectAll > * + * {
+  margin-left: 12px;
+}

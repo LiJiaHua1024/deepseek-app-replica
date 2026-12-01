@@ -7,10 +7,12 @@ import {
   IconPlayMediaOutline16,
   IconRefreshOutline16,
   IconSelectTextOutline16,
+  IconShareOutline16,
   IconWarningOutline16,
 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
+import { isShareableAssistant } from '../../services/chat/shareImage.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import {
   describeReadAloudError,
@@ -52,6 +54,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   searchHighlightNonce = null,
   versions,
   onSelectVersion,
+  onShare,
+  shareSelecting = false,
+  initialThinkingOpen,
+  onThinkingOpenChange,
 }: {
   sessionId: string
   message: AssistantMessageType
@@ -61,6 +67,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   searchHighlightNonce?: number | null
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
+  onShare?: (messageId: string) => void
+  shareSelecting?: boolean
+  initialThinkingOpen?: boolean
+  onThinkingOpenChange?: (messageId: string, open: boolean) => void
 }) {
   const t = useTranslate()
   const customEndpoint = useSettings((state) => Boolean(state.chatConfig.endpoint))
@@ -124,6 +134,11 @@ export const AssistantMessage = memo(function AssistantMessage({
     }
     wasStreaming.current = streaming
   }, [customEndpoint, isLast, message.id, message.stopReason, responseText, streaming])
+  const handleThinkingOpenChange = useCallback(
+    (open: boolean) => onThinkingOpenChange?.(message.id, open),
+    [message.id, onThinkingOpenChange]
+  )
+  const canShare = Boolean(android && onShare && isShareableAssistant(message))
   const waiting =
     streaming && view.steps.length === 0 && !view.answer && (android || !message.thinking)
   const summaryEntry = `${message.id}-summary`
@@ -142,6 +157,8 @@ export const AssistantMessage = memo(function AssistantMessage({
           view={view}
           streaming={streaming}
           hasResponse={!!responseText}
+          initialOpen={initialThinkingOpen}
+          onOpenChange={handleThinkingOpenChange}
         />
       )}
       <div
@@ -220,6 +237,19 @@ export const AssistantMessage = memo(function AssistantMessage({
                           toggleReadAloud(message.id, responseText, (error) =>
                             showToast(describeReadAloudError(error))
                           ),
+                      },
+                    ]
+                  : []),
+                ...(!busy && canShare && onShare
+                  ? [
+                      {
+                        key: 'share',
+                        label: t('share'),
+                        icon: <IconShareOutline16 />,
+                        onSelect: () => {
+                          stopSelecting()
+                          onShare(message.id)
+                        },
                       },
                     ]
                   : []),
@@ -338,8 +368,13 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {streaming ? null : (
         <div className={styles.bottom}>
-          <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
-          <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
+          {shareSelecting ? null : (
+            <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+          )}
+          <div
+            className={clsx(styles.actions, isLast && styles.alwaysShow)}
+            data-share-selecting={shareSelecting ? 'true' : undefined}
+          >
             {copyText ? (
               <CopyButton
                 text={copyText}
@@ -355,6 +390,18 @@ export const AssistantMessage = memo(function AssistantMessage({
             ) : null}
             {responseText && !refused && (!customEndpoint || canReadAloud) ? (
               <ReadAloudButton messageId={message.id} text={responseText} />
+            ) : null}
+            {canShare && onShare ? (
+              <IconButton
+                icon={<IconShareOutline16 />}
+                tooltip={t('share')}
+                tooltipPlacement="bottom"
+                disabled={busy}
+                onClick={() => {
+                  stopSelecting()
+                  onShare(message.id)
+                }}
+              />
             ) : null}
             <IconButton
               className={styles.regenerate}

@@ -46,6 +46,11 @@ export type AndroidBridge = {
   beginImageSave: (name: string, mime: string) => boolean
   writeImageSave: (bytes: string) => boolean
   finishImageSave: (keep: boolean) => boolean
+  beginShareCapture: (requestId: string, html: string, bgColor: string, widthCssPx: number) => void
+  cancelShareCapture: (requestId: string) => void
+  saveCapturedShareImage: (token: string, fileName: string) => void
+  shareCapturedShareImage: (token: string, title: string) => void
+  discardCapturedShareImage: (token: string) => void
   requestRecording: () => void
   finishRecording: (keep: boolean) => boolean
   recordingLevel: () => number
@@ -110,24 +115,29 @@ export const saveAndroidHistory = async (name: string, blob: Blob): Promise<bool
   }
 }
 
+const ensureAndroidImageSavePermission = async (device: AndroidBridge) => {
+  if (!device.requestImageSavePermission) {
+    return
+  }
+  const status = await new Promise<string>((resolve) => {
+    window.addEventListener(
+      'android-image-save-permission',
+      (event) => resolve((event as CustomEvent<string>).detail),
+      { once: true }
+    )
+    device.requestImageSavePermission?.()
+  })
+  if (status !== 'granted') {
+    throw new Error('Permission denied')
+  }
+}
+
 export const saveAndroidImage = async (name: string, blob: Blob) => {
   const device = android
   if (!device) {
     throw new Error('Unable to create the image')
   }
-  if (device.requestImageSavePermission) {
-    const status = await new Promise<string>((resolve) => {
-      window.addEventListener(
-        'android-image-save-permission',
-        (event) => resolve((event as CustomEvent<string>).detail),
-        { once: true }
-      )
-      device.requestImageSavePermission?.()
-    })
-    if (status !== 'granted') {
-      throw new Error('Permission denied')
-    }
-  }
+  await ensureAndroidImageSavePermission(device)
   if (!device.beginImageSave(name, blob.type)) {
     throw new Error('Unable to create the image')
   }
@@ -140,4 +150,123 @@ export const saveAndroidImage = async (name: string, blob: Blob) => {
   if (!device.finishImageSave(true)) {
     throw new Error('Unable to save the image')
   }
+}
+
+type ShareCaptureDetail = {
+  id: string
+  ok: boolean
+  token: string | null
+  width: number
+  height: number
+  error: string | null
+}
+
+let shareCaptureSeq = 0
+
+export const captureAndroidShareImage = (
+  html: string,
+  bgColor: string,
+  widthCssPx: number,
+  signal: AbortSignal
+): Promise<{ token: string; width: number; height: number }> => {
+  const device = android
+  if (!device) {
+    return Promise.reject(new Error('Android bridge unavailable'))
+  }
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  }
+  const requestId = `capture-${++shareCaptureSeq}`
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      window.removeEventListener('android-share-capture', onCapture)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      device.cancelShareCapture(requestId)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    const onCapture = (event: Event) => {
+      const detail = (event as CustomEvent<ShareCaptureDetail>).detail
+      if (!detail || detail.id !== requestId) {
+        return
+      }
+      cleanup()
+      if (detail.ok && detail.token) {
+        resolve({ token: detail.token, width: detail.width, height: detail.height })
+      } else {
+        reject(new Error(detail.error ?? 'failed'))
+      }
+    }
+    window.addEventListener('android-share-capture', onCapture)
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      device.beginShareCapture(requestId, html, bgColor, widthCssPx)
+    } catch (error) {
+      cleanup()
+      reject(error)
+    }
+  })
+}
+
+export const saveCapturedShareImage = async (token: string, fileName: string) => {
+  const device = android
+  if (!device) {
+    throw new Error('Android bridge unavailable')
+  }
+  await ensureAndroidImageSavePermission(device)
+  await new Promise<void>((resolve, reject) => {
+    const onSaved = (event: Event) => {
+      const detail = (event as CustomEvent<{ token: string | null; ok: boolean }>).detail
+      if (!detail || detail.token !== token) {
+        return
+      }
+      window.removeEventListener('android-share-image-saved', onSaved)
+      if (detail.ok) {
+        resolve()
+      } else {
+        reject(new Error('Unable to save the image'))
+      }
+    }
+    window.addEventListener('android-share-image-saved', onSaved)
+    try {
+      device.saveCapturedShareImage(token, fileName)
+    } catch (error) {
+      window.removeEventListener('android-share-image-saved', onSaved)
+      reject(error)
+    }
+  })
+}
+
+export const shareCapturedShareImage = async (token: string, title: string) => {
+  const device = android
+  if (!device) {
+    throw new Error('Android bridge unavailable')
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onShared = (event: Event) => {
+      const detail = (event as CustomEvent<{ token: string | null; ok: boolean }>).detail
+      if (!detail || detail.token !== token) {
+        return
+      }
+      window.removeEventListener('android-image-share', onShared)
+      if (detail.ok) {
+        resolve()
+      } else {
+        reject(new Error('Unable to open the Android share sheet'))
+      }
+    }
+    window.addEventListener('android-image-share', onShared)
+    try {
+      device.shareCapturedShareImage(token, title)
+    } catch (error) {
+      window.removeEventListener('android-image-share', onShared)
+      reject(error)
+    }
+  })
+}
+
+export const discardCapturedShareImage = (token: string) => {
+  android?.discardCapturedShareImage(token)
 }

@@ -3,7 +3,12 @@ import clsx from 'clsx'
 import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { android } from '../../app/android.js'
 import { useIsMobile } from '../../app/viewport.js'
-import { IconCopyOutline16, IconEditOutline16, IconSelectTextOutline16 } from '../base/icons.js'
+import {
+  IconCopyOutline16,
+  IconEditOutline16,
+  IconSelectTextOutline16,
+  IconShareOutline16,
+} from '../base/icons.js'
 import { startMessageEdit } from '../../services/chat/drafts.js'
 import { editMessage, retryUpload } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
@@ -35,6 +40,8 @@ export const UserMessage = memo(function UserMessage({
   searchHighlightNonce = null,
   versions,
   onSelectVersion,
+  onShare,
+  shareSelecting = false,
 }: {
   sessionId: string
   message: UserMessageType
@@ -47,6 +54,8 @@ export const UserMessage = memo(function UserMessage({
   searchHighlightNonce?: number | null
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
+  onShare?: (messageId: string) => void
+  shareSelecting?: boolean
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
@@ -234,6 +243,19 @@ export const UserMessage = memo(function UserMessage({
                         icon: <IconEditOutline16 />,
                         onSelect: startEdit,
                       },
+                      ...(!busy && onShare
+                        ? [
+                            {
+                              key: 'share',
+                              label: t('share'),
+                              icon: <IconShareOutline16 />,
+                              onSelect: () => {
+                                stopSelecting()
+                                onShare(message.id)
+                              },
+                            },
+                          ]
+                        : []),
                     ]}
                   >
                     {({ toggle }) => (
@@ -254,7 +276,7 @@ export const UserMessage = memo(function UserMessage({
               ) : null}
             </div>
           ) : null}
-          {!android || versions.ids.length > 1 ? (
+          {!shareSelecting && (!android || versions.ids.length > 1) ? (
             <div className={styles.bottom}>
               {!android ? (
                 <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>

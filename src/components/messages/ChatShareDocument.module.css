@@ -1,0 +1,168 @@
+.document {
+  box-sizing: border-box;
+  width: 100%;
+  background: #fff;
+  color: var(--dsw-alias-label-primary);
+}
+
+[data-ds-dark-theme] .document {
+  background: var(--dsw-alias-bg-base);
+}
+
+.header {
+  padding: 72px 32px 46px;
+}
+
+.brandLogo {
+  display: block;
+  width: 168px;
+  height: auto;
+  color: #426efe;
+}
+
+[data-ds-dark-theme] .brandLogo {
+  color: #6799fe;
+}
+
+.body {
+  padding: 0 32px;
+}
+
+.turn + .turn {
+  margin-top: 14px;
+}
+
+.userBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding-bottom: 14px;
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 10px;
+  max-width: 100%;
+  margin-bottom: 8px;
+}
+
+.filesWithDocuments {
+  --message-file-image-size: 64px;
+}
+
+[data-no-flex-gap] .files {
+  margin: -5px -5px 3px;
+}
+
+[data-no-flex-gap] .files > * {
+  margin: 5px;
+}
+
+.imageThumb {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: var(--message-file-image-size, 120px);
+  height: var(--message-file-image-size, 120px);
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background-color: var(--dsw-alias-markdown-placeholder);
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
+.userBubble {
+  position: relative;
+  max-width: calc(100% - 36px);
+  box-sizing: border-box;
+  padding: 10.13px 14.93px;
+  border-radius: 20.2px 18.8px 4.6px 20.8px;
+  background-color: var(--dsw-specific-bubble);
+  color: var(--dsw-alias-label-primary);
+  font-size: calc(15px * var(--android-chat-font-scale, 1));
+  font-weight: 500;
+  line-height: calc(24.53px * var(--android-chat-font-scale, 1));
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.userBubbleText {
+  display: inline-block;
+  max-width: 100%;
+  line-height: inherit;
+  vertical-align: top;
+}
+
+.assistantBlock {
+  padding-top: 6px;
+  padding-bottom: 10px;
+
+  :global(.ds-assistant-message-main-content) {
+    width: fit-content;
+    max-width: 100%;
+    padding-bottom: 6px;
+    font-size: calc(16px * var(--android-chat-font-scale, 1));
+    line-height: calc(26.31px * var(--android-chat-font-scale, 1));
+  }
+
+  :global(.ds-assistant-message-main-content .ds-markdown-paragraph) {
+    width: fit-content;
+    max-width: 100%;
+    line-height: inherit;
+  }
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  margin-top: 14px;
+  padding: 5px 12px 5px 14px;
+  border-radius: 100px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background-color: var(--dsw-alias-bg-base);
+  color: #545557;
+  font: var(--dsw-font-markdown-small);
+  font-size: 15px;
+
+  > span:first-child {
+    margin-left: 0;
+  }
+
+  > span:last-child {
+    margin-left: 6px;
+  }
+}
+
+[data-ds-dark-theme] .summary {
+  color: #e5e5e5;
+}
+
+.divider {
+  height: 1px;
+  margin: 32px 32px 0;
+  background: #e9e9e9;
+}
+
+[data-ds-dark-theme] .divider {
+  background: #2a2b2b;
+}
+
+.footer {
+  padding: 20px 32px 28px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #8e9094;
+}
+
+[data-ds-dark-theme] .footer {
+  color: #7d7f85;
+}

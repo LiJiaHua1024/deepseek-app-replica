@@ -126,3 +126,12 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+.shareStage {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}

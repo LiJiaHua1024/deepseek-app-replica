@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     private final Object storageOwner = new Object();
     private ShadowStore shadow;
     private ImageSave imageSave;
+    private ImageShare imageShare;
     private NativeRecorder recorder;
     private AppUpdater updater;
     private boolean backPreviewEnabled;
@@ -99,6 +100,7 @@ public final class MainActivity extends Activity {
         imageSave = new ImageSave(this);
         recorder = new NativeRecorder();
         frame = new FrameLayout(this);
+        imageShare = new ImageShare(this, frame, imageSave, this::interceptBundledAsset);
         webView = new WebView(this);
         frame.addView(webView, new FrameLayout.LayoutParams(-1, -1));
         SystemBars.applyInsets(getWindow(), frame, (safe, ime, buttonNavigationBottom) -> {
@@ -208,6 +210,32 @@ public final class MainActivity extends Activity {
         };
     }
 
+    private WebResourceResponse interceptBundledAsset(WebResourceRequest request) {
+        Uri url = request.getUrl();
+        if (!isBundled(url)) return null;
+        String path = url.getPath();
+        if ("/index.html".equals(path) || (path != null && path.startsWith("/static/")
+                && !path.contains("/../"))) {
+            String name = path.substring(1);
+            String extension = name.substring(name.lastIndexOf('.') + 1);
+            String type = assetMimeType(extension);
+            Map<String, String> headers = Maps.of("Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; worker-src 'self'; child-src 'self'; "
+                + "style-src 'self' 'unsafe-inline'; "
+                + "img-src 'self' https: data: blob:; font-src 'self' data:; "
+                + "media-src 'self' blob:; connect-src 'self' https://api.deepseek.com; "
+                + "frame-src 'none'; base-uri 'none'; form-action 'none';");
+            try {
+                return new WebResourceResponse(type == null ? "application/octet-stream" : type,
+                    "UTF-8", 200, "OK", headers, getAssets().open(name));
+            } catch (IOException ignored) {
+                // Unknown paths must stay inside the bundled origin.
+            }
+        }
+        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+            Maps.of(), new ByteArrayInputStream(new byte[0]));
+    }
+
     private final class AppPage extends WebViewClient {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
@@ -253,6 +281,12 @@ public final class MainActivity extends Activity {
                     // A missing native file returns the bundled origin's 404.
                 }
             }
+            if ("GET".equals(request.getMethod()) && path != null && path.startsWith("/share-preview/")
+                    && path.endsWith(".png")) {
+                String token = path.substring("/share-preview/".length(), path.length() - 4);
+                WebResourceResponse preview = imageShare.openPreview(token);
+                if (preview != null) return preview;
+            }
             if ("/recording.wav".equals(path)) {
                 WebResourceResponse audio = recorder.takeWav();
                 if (audio != null) return audio;
@@ -262,26 +296,7 @@ public final class MainActivity extends Activity {
                     path.startsWith("/thumbnail/"));
                 if (photo != null) return photo;
             }
-            if ("/index.html".equals(path) || (path != null && path.startsWith("/static/")
-                    && !path.contains("/../"))) {
-                String name = path.substring(1);
-                String extension = name.substring(name.lastIndexOf('.') + 1);
-                String type = assetMimeType(extension);
-                Map<String, String> headers = Maps.of("Content-Security-Policy",
-                    "default-src 'none'; script-src 'self'; worker-src 'self'; child-src 'self'; "
-                    + "style-src 'self' 'unsafe-inline'; "
-                    + "img-src 'self' https: data: blob:; font-src 'self' data:; "
-                    + "media-src 'self' blob:; connect-src 'self' https://api.deepseek.com; "
-                    + "frame-src 'none'; base-uri 'none'; form-action 'none';");
-                try {
-                    return new WebResourceResponse(type == null ? "application/octet-stream" : type,
-                        "UTF-8", 200, "OK", headers, getAssets().open(name));
-                } catch (IOException ignored) {
-                    // Unknown paths must stay inside the bundled origin.
-                }
-            }
-            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
-                Maps.of(), new ByteArrayInputStream(new byte[0]));
+            return interceptBundledAsset(request);
         }
     }
 
@@ -505,6 +520,7 @@ public final class MainActivity extends Activity {
         historyExport.close();
         chatStorage.disconnectAsync(storageOwner);
         imageSave.finish(false);
+        imageShare.destroy();
         frame.removeView(webView);
         webView.destroy();
         super.onDestroy();
@@ -739,6 +755,55 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean finishImageSave(boolean keep) { return imageSave.finish(keep); }
+
+        @JavascriptInterface
+        public void beginShareCapture(String requestId, String html, String bgColor, int widthCssPx) {
+            imageShare.capture(requestId, html, bgColor, widthCssPx, (ok, token, width, height, error) -> {
+                if (isDestroyed() || webView == null) return;
+                String detail = "{id:" + JSONObject.quote(requestId)
+                    + ",ok:" + ok
+                    + ",token:" + (token == null ? "null" : JSONObject.quote(token))
+                    + ",width:" + width
+                    + ",height:" + height
+                    + ",error:" + (error == null ? "null" : JSONObject.quote(error)) + "}";
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('android-share-capture',{detail:" + detail + "}))",
+                    null);
+            });
+        }
+
+        @JavascriptInterface
+        public void cancelShareCapture(String requestId) {
+            imageShare.cancel(requestId);
+        }
+
+        @JavascriptInterface
+        public void saveCapturedShareImage(String token, String fileName) {
+            imageShare.saveToGallery(token, fileName, ok -> {
+                if (isDestroyed() || webView == null) return;
+                String detail = "{token:" + (token == null ? "null" : JSONObject.quote(token)) + ",ok:" + ok + "}";
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('android-share-image-saved',{detail:" + detail + "}))",
+                    null);
+            });
+        }
+
+        @JavascriptInterface
+        public void shareCapturedShareImage(String token, String title) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || webView == null) return;
+                boolean opened = imageShare.openSystemShare(token, title);
+                String detail = "{token:" + (token == null ? "null" : JSONObject.quote(token)) + ",ok:" + opened + "}";
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('android-image-share',{detail:" + detail + "}))",
+                    null);
+            });
+        }
+
+        @JavascriptInterface
+        public void discardCapturedShareImage(String token) {
+            imageShare.discard(token);
+        }
 
         @JavascriptInterface
         public void requestRecording() {

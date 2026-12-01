@@ -19,6 +19,7 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
+import { useChatShare } from '../components/messages/chatShareState.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
@@ -322,6 +323,11 @@ export const App = () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       } else if (useSearchPanel.getState().entry) {
         closeSearchPanel()
+      } else if (
+        useChatShare.getState().phase === 'selecting' ||
+        useChatShare.getState().phase === 'generating'
+      ) {
+        window.dispatchEvent(new Event('android-exit-chat-share'))
       } else if (useMobileSider.getState().open && useMobileSider.getState().searchOpen) {
         closeDrawerSearch()
       } else if (!isAndroidWide() && useMobileSider.getState().open) {

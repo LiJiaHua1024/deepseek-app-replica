@@ -1,0 +1,125 @@
+.bar {
+  position: relative;
+  z-index: 12;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 14px 16px calc(20px + var(--android-button-nav-inset, 0px));
+  background: #fff;
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.05);
+  user-select: none;
+}
+
+[data-ds-dark-theme] .bar {
+  background: #292929;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: none;
+}
+
+.topRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  margin-bottom: 14px;
+}
+
+.count {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.close {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transform: translateY(-50%);
+
+  svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  &:active {
+    opacity: 0.65;
+  }
+}
+
+.actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.createButton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  &:not(:disabled):active .circle {
+    opacity: 0.85;
+  }
+}
+
+.circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: #52a0ff;
+  color: #fff;
+}
+
+.label {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #545557;
+}
+
+[data-ds-dark-theme] .label {
+  color: #b9babb;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  border: 2.2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: shareSpin 0.8s linear infinite;
+}
+
+@keyframes shareSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -38,12 +38,24 @@ public final class CaptureProvider extends ContentProvider {
         return folder;
     }
 
-    private File file(Uri uri) throws FileNotFoundException {
+    static void discard(Context context, Uri uri) {
+        try {
+            file(context, uri).delete();
+        } catch (FileNotFoundException ignored) {
+            // A failed transfer may not have created a file.
+        }
+    }
+
+    static File resolveFile(Context context, Uri uri) throws FileNotFoundException {
+        return file(context, uri);
+    }
+
+    private static File file(Context context, Uri uri) throws FileNotFoundException {
         String name = uri.getLastPathSegment();
         if (uri.getPathSegments().size() != 1 || name == null || !name.matches("photo-[0-9]+\\.(jpg|png)")) {
             throw new FileNotFoundException();
         }
-        File result = new File(directory(getContext()), name);
+        File result = new File(directory(context), name);
         if (!result.isFile()) throw new FileNotFoundException();
         return result;
     }
@@ -57,7 +69,7 @@ public final class CaptureProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.parseMode(mode));
+        return ParcelFileDescriptor.open(file(getContext(), uri), ParcelFileDescriptor.parseMode(mode));
     }
 
     @Override
@@ -67,7 +79,7 @@ public final class CaptureProvider extends ContentProvider {
             ? new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE} : projection;
         MatrixCursor cursor = new MatrixCursor(columns, 1);
         try {
-            File photo = file(uri);
+            File photo = file(getContext(), uri);
             MatrixCursor.RowBuilder row = cursor.newRow();
             for (String column : columns) {
                 if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add(photo.getName());

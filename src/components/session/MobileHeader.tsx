@@ -15,8 +15,18 @@ import {
 } from '../sider/mobileSiderState.js'
 import styles from './MobileHeader.module.css'
 
-/** 移动端顶栏：左侧菜单打开或切换侧边栏；会话页再显示标题与开启新对话 */
-export const MobileHeader = ({ title }: { title?: string }) => {
+/** 移动端顶栏：左侧菜单打开或切换侧边栏；会话页再显示标题与开启新对话；多选分享时显示全选栏 */
+export const MobileHeader = ({
+  title,
+  shareSelection,
+}: {
+  title?: string
+  shareSelection?: {
+    allSelected: boolean
+    disabled: boolean
+    onToggleAll: () => void
+  }
+}) => {
   const t = useTranslate()
   const androidWide = useIsAndroidWide()
   const drawerOpen = useMobileSider((state) => state.open)
@@ -24,6 +34,23 @@ export const MobileHeader = ({ title }: { title?: string }) => {
   const readStatus = useReadAloud((state) => state.status)
   const reading = readStatus !== 'idle'
   const activeId = useChatStore((state) => state.activeId)
+  if (shareSelection) {
+    return (
+      <div className={styles.header}>
+        <button
+          type="button"
+          className={styles.selectAll}
+          role="checkbox"
+          aria-checked={shareSelection.allSelected}
+          disabled={shareSelection.disabled}
+          onClick={shareSelection.onToggleAll}
+        >
+          <span className={styles.selectAllCircle} aria-hidden="true" />
+          <span>{t('selectAll')}</span>
+        </button>
+      </div>
+    )
+  }
   return (
     <div className={styles.header}>
       <IconButton

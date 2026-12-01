@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react'
 import { android } from '../../app/android.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
@@ -7,10 +15,13 @@ import {
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { cancelMessageEdit, useDrafts } from '../../services/chat/drafts.js'
+import { buildShareTurns, findTurnGroupId } from '../../services/chat/shareImage.js'
 import { clearPendingJump, selectMessageVersion, useChatStore } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
+import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
+import { enterShareSelection, toggleShareGroup, useChatShare } from './chatShareState.js'
 import { JumpToBottomButton } from './JumpToBottomButton.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { prefersReducedMotion, stepCriticallyDampedSpring, type SpringState } from './spring.js'
@@ -50,10 +61,12 @@ export const MessageList = ({
   session,
   streaming,
   footer,
+  thinkingOpenRef,
 }: {
   session: Session
   streaming: boolean
   footer: React.ReactNode
+  thinkingOpenRef?: MutableRefObject<Map<string, boolean>>
 }) => {
   const isMobile = useIsMobile()
   const scrollAreaRef = useRef<HTMLDivElement>(null)
@@ -83,6 +96,47 @@ export const MessageList = ({
   const editingMessageIdRef = useRef(editingMessageId)
   editingMessageIdRef.current = editingMessageId
   const messages = useMemo(() => getVisibleMessages(session), [session])
+  const sharePhase = useChatShare((state) => state.phase)
+  const shareSessionId = useChatShare((state) => state.sessionId)
+  const selectedGroupIds = useChatShare((state) => state.selectedGroupIds)
+  const shareSelecting = Boolean(
+    android &&
+      shareSessionId === session.id &&
+      (sharePhase === 'selecting' || sharePhase === 'generating')
+  )
+  const shareGenerating = shareSelecting && sharePhase === 'generating'
+  const shareTurns = useMemo(() => (android ? buildShareTurns(messages) : []), [messages])
+  const messageGroupMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const turn of shareTurns) {
+      if (turn.user) {
+        map.set(turn.user.id, turn.groupId)
+      }
+      if (turn.assistant) {
+        map.set(turn.assistant.id, turn.groupId)
+      }
+    }
+    return map
+  }, [shareTurns])
+  const openShare = useCallback(
+    (messageId: string) => {
+      if (streaming) {
+        return
+      }
+      stopReadAloud()
+      cancelMessageEdit()
+      closeSearchPanel()
+      const groupId = findTurnGroupId(shareTurns, messageId)
+      enterShareSelection(session.id, groupId)
+    },
+    [session.id, shareTurns, streaming]
+  )
+  const handleThinkingOpenChange = useCallback(
+    (messageId: string, open: boolean) => {
+      thinkingOpenRef?.current.set(messageId, open)
+    },
+    [thinkingOpenRef]
+  )
   const pendingJumpIndex = pendingJump
     ? messages.findIndex((message) => message.id === pendingJump.messageId)
     : -1
@@ -650,6 +704,7 @@ export const MessageList = ({
               ref={contentRef}
               className={styles.column}
               data-editing-session={editingMessageId ? 'true' : undefined}
+              data-share-selecting={shareSelecting ? 'true' : undefined}
             >
               {messages.slice(start).map((message, offset) => {
                 const index = start + offset
@@ -658,32 +713,77 @@ export const MessageList = ({
                   searchHighlight.messageId === message.id
                     ? searchHighlight.nonce
                     : null
-                return message.role === 'user' ? (
-                  <UserMessage
+                const groupId = messageGroupMap.get(message.id)
+                const itemNode =
+                  message.role === 'user' ? (
+                    <UserMessage
+                      key={message.id}
+                      sessionId={session.id}
+                      message={message}
+                      retryUploadId={uploadRetryId}
+                      isFirst={index === 0}
+                      isLast={index === lastIndex || index === lastIndex - 1}
+                      busy={streaming}
+                      editingTarget={editingMessageId === message.id}
+                      searchHighlightNonce={highlightNonce}
+                      versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                      onSelectVersion={selectVersion}
+                      onShare={android && groupId ? openShare : undefined}
+                      shareSelecting={shareSelecting}
+                    />
+                  ) : (
+                    <AssistantMessage
+                      key={message.id}
+                      sessionId={session.id}
+                      message={message}
+                      isLast={index === lastIndex}
+                      streaming={streaming && index === lastIndex}
+                      busy={streaming}
+                      searchHighlightNonce={highlightNonce}
+                      versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                      onSelectVersion={selectVersion}
+                      onShare={android && groupId ? openShare : undefined}
+                      shareSelecting={shareSelecting}
+                      initialThinkingOpen={thinkingOpenRef?.current.get(message.id)}
+                      onThinkingOpenChange={handleThinkingOpenChange}
+                    />
+                  )
+                if (!shareSelecting) {
+                  return itemNode
+                }
+                const checked = groupId ? selectedGroupIds.has(groupId) : false
+                return (
+                  <div
                     key={message.id}
-                    sessionId={session.id}
-                    message={message}
-                    retryUploadId={uploadRetryId}
-                    isFirst={index === 0}
-                    isLast={index === lastIndex || index === lastIndex - 1}
-                    busy={streaming}
-                    editingTarget={editingMessageId === message.id}
-                    searchHighlightNonce={highlightNonce}
-                    versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                    onSelectVersion={selectVersion}
-                  />
-                ) : (
-                  <AssistantMessage
-                    key={message.id}
-                    sessionId={session.id}
-                    message={message}
-                    isLast={index === lastIndex}
-                    streaming={streaming && index === lastIndex}
-                    busy={streaming}
-                    searchHighlightNonce={highlightNonce}
-                    versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                    onSelectVersion={selectVersion}
-                  />
+                    className={styles.shareRow}
+                    data-shareable={groupId ? 'true' : undefined}
+                    role={groupId ? 'checkbox' : undefined}
+                    aria-checked={groupId ? checked : undefined}
+                    tabIndex={groupId && !shareGenerating ? 0 : undefined}
+                    onClick={
+                      groupId && !shareGenerating ? () => toggleShareGroup(groupId) : undefined
+                    }
+                    onKeyDown={
+                      groupId && !shareGenerating
+                        ? (event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              toggleShareGroup(groupId)
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <div className={styles.shareRail} aria-hidden="true">
+                      {groupId ? (
+                        <span
+                          className={styles.shareCheck}
+                          data-checked={checked ? 'true' : undefined}
+                        />
+                      ) : null}
+                    </div>
+                    <div className={styles.shareContent}>{itemNode}</div>
+                  </div>
                 )
               })}
             </div>
