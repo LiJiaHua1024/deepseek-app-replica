@@ -50,8 +50,8 @@ final class ChatStorage extends SQLiteOpenHelper {
         // Android's default corruption handler deletes the database. Preserve it for recovery.
         super(context, NAME, 1, new SQLiteDatabase.OpenParams.Builder()
             .setErrorHandler(db -> Log.e(TAG, "Chat database is corrupt"))
-            .setJournalMode("WAL")
-            .setSynchronousMode("NORMAL")
+            .setJournalMode(SQLiteDatabase.JOURNAL_MODE_WAL)
+            .setSynchronousMode(SQLiteDatabase.SYNC_MODE_NORMAL)
             .build());
         this.context = context;
         preferences = context.getSharedPreferences("chat-storage", Context.MODE_PRIVATE);
