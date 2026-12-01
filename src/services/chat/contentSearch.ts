@@ -67,6 +67,28 @@ const clampSurrogateEnd = (text: string, index: number) => {
   return code >= 0xd800 && code <= 0xdbff ? index - 1 : index
 }
 
+/** 大小写转换可能改变字符串长度，例如 İ 会展开成 i 和结合点。 */
+const originalTextOffset = (text: string, lower: string, offset: number, edge: 'start' | 'end') => {
+  if (text.length === lower.length) {
+    return offset
+  }
+  // 找到最靠右且转小写后未越过命中边界的原文前缀。
+  let left = 0
+  let right = text.length
+  while (left < right) {
+    const middle = Math.ceil((left + right) / 2)
+    if (text.slice(0, middle).toLocaleLowerCase().length <= offset) {
+      left = middle
+    } else {
+      right = middle - 1
+    }
+  }
+  if (edge === 'end' && text.slice(0, left).toLocaleLowerCase().length < offset) {
+    return left + ((text.codePointAt(left) ?? 0) > 0xffff ? 2 : 1)
+  }
+  return left
+}
+
 /**
  * 构建单行上下文片段并标注所有命中区间。
  * 命中靠前时直接从头展示；靠后时在命中前保留少量上下文并加前置省略号。
@@ -83,10 +105,13 @@ export const buildSearchSnippet = (
     return null
   }
   const lower = text.toLocaleLowerCase()
-  const firstMatch = lower.indexOf(normalizedTerm)
-  if (firstMatch === -1) {
+  const firstLowerMatch = lower.indexOf(normalizedTerm)
+  if (firstLowerMatch === -1) {
     return null
   }
+  const termLength = normalizedTerm.length
+  const firstMatch = originalTextOffset(text, lower, firstLowerMatch, 'start')
+  const firstMatchEnd = originalTextOffset(text, lower, firstLowerMatch + termLength, 'end')
 
   let start = 0
   let prefix = ''
@@ -120,10 +145,7 @@ export const buildSearchSnippet = (
     }
   }
 
-  const rawEnd = Math.min(
-    text.length,
-    Math.max(start + SNIPPET_MAX_CHARS, firstMatch + normalizedTerm.length + 24)
-  )
+  const rawEnd = Math.min(text.length, Math.max(start + SNIPPET_MAX_CHARS, firstMatchEnd + 24))
   const end = clampSurrogateEnd(text, rawEnd)
   const body = text.slice(start, end)
   const suffix = end < text.length ? '...' : ''
@@ -131,18 +153,18 @@ export const buildSearchSnippet = (
 
   const highlights: HighlightRange[] = []
   const bodyLower = body.toLocaleLowerCase()
-  const termLength = normalizedTerm.length
   let searchFrom = 0
   while (searchFrom <= bodyLower.length - termLength) {
     const found = bodyLower.indexOf(normalizedTerm, searchFrom)
     if (found === -1) {
       break
     }
+    const matchEnd = found + termLength
     highlights.push({
-      start: prefix.length + found,
-      end: prefix.length + found + termLength,
+      start: prefix.length + originalTextOffset(body, bodyLower, found, 'start'),
+      end: prefix.length + originalTextOffset(body, bodyLower, matchEnd, 'end'),
     })
-    searchFrom = found + termLength
+    searchFrom = matchEnd
   }
 
   return { snippet, highlights }

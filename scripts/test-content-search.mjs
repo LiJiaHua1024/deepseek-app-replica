@@ -282,6 +282,23 @@ test('4. 摘要片段构建：前置省略、多处大小写无关高亮、换�
   )
 })
 
+test('大小写转换改变 Unicode 字符长度时，高亮仍对应原文', () => {
+  const result = buildSearchSnippet('İMPORTANT data，I\u0307 data', 'data')
+  assert.ok(result)
+  assert.deepEqual(
+    result.highlights.map(({ start, end }) => result.snippet.slice(start, end)),
+    ['data', 'data']
+  )
+  assert.deepEqual(buildSearchSnippet('İ', 'i')?.highlights, [{ start: 0, end: 1 }])
+
+  const prefixed = buildSearchSnippet(`${'İ'.repeat(120)} data`, 'data')
+  assert.ok(prefixed)
+  assert.deepEqual(
+    prefixed.highlights.map(({ start, end }) => prefixed.snippet.slice(start, end)),
+    ['data']
+  )
+})
+
 test('5. 日期格式化与官方 2.8.0 中英文实机一致', () => {
   const now = new Date(2026, 10, 22, 15, 0, 0).getTime() // 2026-11-22
   const today = new Date(2026, 10, 22, 9, 30, 0).getTime()
