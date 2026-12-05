@@ -163,30 +163,66 @@ const openMessageStream = (apiKey: string, body: CreateMessageRequest, signal: A
     signal,
   })
 
+const DEEPSEEK_EXTENSION_UNAVAILABLE =
+  /\b(?:server-side tool calls|deepseek_web_search|deepseek_read_url|title generation)\b.*\bunavailable for model\b/i
+
+const DEEPSEEK_EXTENSION_INPUT_TOO_LONG =
+  /\buser input too long, \d+ tokens exceeds max 32768 tokens\b/i
+
+const stripDeepSeekExtensions = (body: CreateMessageRequest): CreateMessageRequest => ({
+  ...body,
+  tools: undefined,
+  safety_check: undefined,
+  title: undefined,
+  messages: body.messages.map((message) => {
+    if (message.role !== 'assistant') {
+      return message
+    }
+    return {
+      ...message,
+      content: message.content.filter(
+        (block) => block.type === 'text' || block.type === 'thinking'
+      ),
+    }
+  }),
+})
+
 const withDeepSeekExtensionsFallback = (
   body: CreateMessageRequest,
-  send: (requestBody: CreateMessageRequest) => Promise<Response>
+  send: (requestBody: CreateMessageRequest) => Promise<Response>,
+  onExtensionsFallback?: () => void
 ) =>
   send(body).catch((error: unknown) => {
     if (
       !(body.tools?.length || body.safety_check || body.title?.enabled) ||
       !(error instanceof ApiError) ||
       error.status !== 400 ||
-      !/\buser input too long, \d+ tokens exceeds max 32768 tokens\b/i.test(error.message)
+      !(
+        DEEPSEEK_EXTENSION_INPUT_TOO_LONG.test(error.message) ||
+        DEEPSEEK_EXTENSION_UNAVAILABLE.test(error.message)
+      )
     ) {
       throw error
     }
-    // 扩展模式在生成前拒绝长输入时，用同一协议的基础模式发送同一上下文。
-    return send({ ...body, tools: undefined, safety_check: undefined, title: undefined })
+    onExtensionsFallback?.()
+    // 扩展模式在生成前被拒绝时，用同一协议的基础模式发送同一上下文。
+    return send(stripDeepSeekExtensions(body))
   })
 
 /**
  * POST /anthropic/v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。
  * ping、保活注释与无法解析的内容不产出；中止请求时抛出 signal 的 AbortError。
  */
-async function* streamMessage(apiKey: string, body: CreateMessageRequest, signal: AbortSignal) {
-  const response = await withDeepSeekExtensionsFallback(body, (requestBody) =>
-    openMessageStream(apiKey, requestBody, signal)
+async function* streamMessage(
+  apiKey: string,
+  body: CreateMessageRequest,
+  signal: AbortSignal,
+  onExtensionsFallback?: () => void
+) {
+  const response = await withDeepSeekExtensionsFallback(
+    body,
+    (requestBody) => openMessageStream(apiKey, requestBody, signal),
+    onExtensionsFallback
   )
   yield* readAnthropicStream(response, signal)
 }
@@ -354,23 +390,31 @@ export const streamChatMessage = (
   config: ChatConfig,
   apiKey: string,
   body: CreateMessageRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options?: { onExtensionsFallback?: () => void }
 ) => {
   if (config.endpoint) {
     return streamCompatibleMessage(config, body, signal, false)
   }
   if (config.format === 'messages') {
-    return streamMessage(apiKey, body, signal)
+    return streamMessage(apiKey, body, signal, options?.onExtensionsFallback)
   }
   const endpoint = `${API_ORIGIN}${CHAT_API_PATHS[config.format]}`
-  return streamCompatibleMessage({ ...config, endpoint, apiKey }, body, signal, true)
+  return streamCompatibleMessage(
+    { ...config, endpoint, apiKey },
+    body,
+    signal,
+    true,
+    options?.onExtensionsFallback
+  )
 }
 
 async function* streamCompatibleMessage(
   config: ChatConfig,
   body: CreateMessageRequest,
   signal: AbortSignal,
-  deepSeek: boolean
+  deepSeek: boolean,
+  onExtensionsFallback?: () => void
 ): AsyncGenerator<MessageStreamEvent> {
   const { endpoint, format, apiKey } = config
   const serialize = (requestBody: CreateMessageRequest) =>
@@ -409,7 +453,7 @@ async function* streamCompatibleMessage(
     const response = native
       ? await native.response
       : deepSeek
-        ? await withDeepSeekExtensionsFallback(body, send)
+        ? await withDeepSeekExtensionsFallback(body, send, onExtensionsFallback)
         : await send(body)
     if (!response.ok) {
       throw await readErrorResponse(response, 'http', `HTTP ${response.status}`)

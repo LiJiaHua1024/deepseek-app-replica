@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { createId } from '../../utils/id.js'
 import type { TranslationMessage } from '../../i18n/index.js'
-import { DEFAULT_CHAT_MODEL } from '../api/chatConfig.js'
+import { DEFAULT_CHAT_MODEL, supportsDeepSeekExtensions } from '../api/chatConfig.js'
 import { ApiError, streamChatMessage } from '../api/client.js'
 import type { CreateMessageRequest, MessageParam } from '../api/types.js'
 import {
@@ -62,9 +62,11 @@ import {
   applyEvent,
   canContinueReply,
   getContextRounds,
+  getReplyText,
   settleReply,
   toRequestMessages,
 } from './reply.js'
+import { generateSessionTitle } from './sessionTitle.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -112,6 +114,20 @@ const serverTools = (search: boolean) => {
 
 /** 允许自动补标题的请求；手动重命名后取消本轮标题写入，包含主动清空标题的情况。 */
 const titleRequests = new Set<AbortController>()
+/** 非原生标题通道（如 Pro 模型或扩展降级）发起的异步标题生成任务。 */
+const sessionTitleTasks = new Map<string, AbortController>()
+
+const cancelTitleTask = (id?: string) => {
+  if (id !== undefined) {
+    sessionTitleTasks.get(id)?.abort()
+    sessionTitleTasks.delete(id)
+    return
+  }
+  for (const controller of sessionTitleTasks.values()) {
+    controller.abort()
+  }
+  sessionTitleTasks.clear()
+}
 
 export type PendingMessageJump = {
   sessionId: string
@@ -328,13 +344,15 @@ const createReply = (): AssistantMessage => {
   const settings = useSettings.getState()
   const { thinking, search, chatConfig } = settings
   const customEndpoint = Boolean(chatConfig.endpoint)
+  const model = chatConfig.model || DEFAULT_CHAT_MODEL
+  const extensions = !customEndpoint && supportsDeepSeekExtensions(model)
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: chatConfig.model || DEFAULT_CHAT_MODEL,
+    model,
     thinking: !customEndpoint && thinking,
-    search: !customEndpoint && search,
+    search: extensions && search,
     prefix: !customEndpoint && chatConfig.format === 'messages',
     ...(!customEndpoint ? { latestReminder: createLatestReminder(settings) } : {}),
     status: 'pending',
@@ -523,6 +541,7 @@ export const replaceHistory = async (
     for (const controller of Object.values(get().streaming)) {
       controller.abort()
     }
+    cancelTitleTask()
     // 已开始的单条删除先同步到内存，避免本次替换失败后列表残留已被删除的记录。
     await Promise.all(deletionTasks)
     historyEpoch += 1
@@ -587,6 +606,7 @@ export const mergeHistory = async (
     for (const controller of Object.values(get().streaming)) {
       controller.abort()
     }
+    cancelTitleTask()
     await Promise.all(deletionTasks)
     historyEpoch += 1
     initTask = undefined
@@ -719,6 +739,7 @@ export const renameSession = (id: string, title: string) => {
   if (controller) {
     titleRequests.delete(controller)
   }
+  cancelTitleTask(id)
   if (getSession(id)) {
     updateSession(id, (session) => ({ ...session, title }))
     persist(id)
@@ -750,6 +771,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
   deletingSessions.add(id)
   try {
     getStreamController(id)?.abort()
+    cancelTitleTask(id)
     // 等本会话的流收尾，避免删除之后又被收尾保存写回来。
     await waitForIdle(id)
     if (epoch !== historyEpoch) {
@@ -994,12 +1016,14 @@ export const continueReply = (sessionId: string, messageId: string) => {
     return
   }
   const { thinking, search } = useSettings.getState()
+  const model = previous.model ?? (chatConfig.model || DEFAULT_CHAT_MODEL)
+  const extensions = supportsDeepSeekExtensions(model)
   const reply: AssistantMessage = {
     ...previous,
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
-    model: previous.model ?? (chatConfig.model || DEFAULT_CHAT_MODEL),
+    model,
     thinking: previous.thinking ?? thinking,
-    search: previous.search ?? search,
+    search: extensions && (previous.search ?? search),
     status: 'pending',
     stopReason: undefined,
     stopDetails: undefined,
@@ -1363,6 +1387,61 @@ const yieldToPaint = (signal: AbortSignal) => {
   })
 }
 
+/** 在主请求不走服务端原生标题通道时，异步调用官方 Flash 生成对话标题。 */
+const requestFlashTitle = (
+  sessionId: string,
+  apiKey: string,
+  question: UserMessage,
+  reply: AssistantMessage
+) => {
+  if (!apiKey) {
+    return
+  }
+  const epoch = historyEpoch
+  cancelTitleTask(sessionId)
+  const titleController = new AbortController()
+  sessionTitleTasks.set(sessionId, titleController)
+  void generateSessionTitle({
+    apiKey,
+    question,
+    replyText: getReplyText(reply),
+    signal: titleController.signal,
+  })
+    .then((title) => {
+      if (
+        !title ||
+        epoch !== historyEpoch ||
+        titleController.signal.aborted ||
+        get().importingHistory ||
+        deletingSessions.has(sessionId)
+      ) {
+        return
+      }
+      const cached = getSession(sessionId)
+      if (cached) {
+        if (!cached.title) {
+          updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+          persist(sessionId)
+        }
+      } else if (get().sessions.some((session) => session.id === sessionId && !session.title)) {
+        set((state) => ({
+          sessions: state.sessions.map((session) =>
+            session.id === sessionId && !session.title ? { ...session, title } : session
+          ),
+        }))
+        void db.renameSession(sessionId, title).catch(db.reportStorageError('rename session'))
+      }
+    })
+    .catch(() => {
+      // 标题生成失败不影响已完成对话。
+    })
+    .finally(() => {
+      if (sessionTitleTasks.get(sessionId) === titleController) {
+        sessionTitleTasks.delete(sessionId)
+      }
+    })
+}
+
 /**
  * 请求并消费流：先补齐附件的 serverId，再发请求；流式增量按动画帧刷新内存，完成、失败或停止后落盘。
  * 补传失败时回复记为 upload 错误，可重试。
@@ -1406,6 +1485,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     }
     const summarize = createContextSummarizer(apiKey, signal, chatConfig)
     const requestModel = reply.model ?? DEFAULT_CHAT_MODEL
+    const deepSeekExtensions = !custom && supportsDeepSeekExtensions(requestModel)
     const initialOutputTokens = custom ? CUSTOM_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS
     const minOutputReserve = custom ? CUSTOM_OUTPUT_TOKENS : MIN_OUTPUT_RESERVE
     const fallbackOutputTokens = custom ? 1_024 : initial.thinking ? 32_768 : 8_192
@@ -1526,7 +1606,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           activePrefix,
           initial.thinking ?? false,
           latestReminder,
-          inlineFiles
+          inlineFiles,
+          deepSeekExtensions
         )
         includeContextSummary(messages, context.summary)
         estimatedInput =
@@ -1541,17 +1622,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           Math.min(minOutputReserve, maxOutputTokens),
           window
         )
+        const requestTitle = deepSeekExtensions && titleRequests.has(controller)
         const body: CreateMessageRequest = {
           model: requestModel,
           max_tokens: requestMaxOutput,
           system: custom ? '' : SYSTEM_PROMPT,
           messages,
           thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-          safety_check: SAFETY_CHECK,
-          tools: serverTools(initial.search ?? false),
-          ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+          ...(deepSeekExtensions
+            ? {
+                safety_check: SAFETY_CHECK,
+                tools: serverTools(initial.search ?? false),
+                ...(requestTitle ? { title: { enabled: true } } : {}),
+              }
+            : {}),
         }
-        const events = streamChatMessage(chatConfig, apiKey, body, signal)
+        let extensionsFallback = false
+        const events = streamChatMessage(chatConfig, apiKey, body, signal, {
+          onExtensionsFallback: () => {
+            extensionsFallback = true
+          },
+        })
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
           receivedContent ||= event.type === 'content_block_start'
@@ -1576,17 +1667,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         reply = settleReply(reply, 'done', Date.now())
         if (
-          (custom || chatConfig.format !== 'messages') &&
+          reply.stopReason !== 'refusal' &&
           titleRequests.has(controller) &&
           !get().importingHistory
         ) {
-          const title =
-            request.question.content.trim().split(/\r?\n/, 1)[0] || request.question.files[0]?.name
-          if (title) {
-            const preview = Array.from(title).slice(0, 64).join('')
-            updateSession(sessionId, (session) =>
-              session.title ? session : { ...session, title: preview }
-            )
+          if (custom) {
+            const title =
+              request.question.content.trim().split(/\r?\n/, 1)[0] ||
+              request.question.files[0]?.name
+            if (title) {
+              const preview = Array.from(title).slice(0, 64).join('')
+              updateSession(sessionId, (session) =>
+                session.title ? session : { ...session, title: preview }
+              )
+            }
+          } else if (!requestTitle || extensionsFallback) {
+            requestFlashTitle(sessionId, apiKey, request.question, reply)
           }
         }
         break

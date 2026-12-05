@@ -1,5 +1,14 @@
 export const DEFAULT_CHAT_MODEL = 'deepseek-flash'
 
+/** DeepSeek 服务端联网工具与自动标题目前仅支持 Flash，Pro 及映射到 Pro 的别名不支持。 */
+export const supportsDeepSeekExtensions = (model: string): boolean => {
+  const normalized = model.trim().toLowerCase()
+  if (!normalized) {
+    return true
+  }
+  return !/^deepseek-.*-pro(?:$|-)/.test(normalized) && !normalized.startsWith('claude-opus')
+}
+
 export const CHAT_API_FORMATS = {
   messages: 'Anthropic Messages',
   chat: 'OpenAI Chat Completions',

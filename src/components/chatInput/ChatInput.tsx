@@ -11,6 +11,7 @@ import {
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
+import { supportsDeepSeekExtensions } from '../../services/api/chatConfig.js'
 import { setSearch, setThinking, useSettings } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { editMessage, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
@@ -90,6 +91,9 @@ const Input = ({
   const activeDraft = editing ?? draft
   const { text, attachments } = activeDraft
   const customEndpoint = useSettings((state) => Boolean(state.chatConfig.endpoint))
+  const showSearch = useSettings(
+    (state) => !state.chatConfig.endpoint && supportsDeepSeekExtensions(state.chatConfig.model)
+  )
   const apiKey = useSettings((state) => state.apiKey)
   const uploadKey = customEndpoint ? null : apiKey
   const isEditingTarget = useCallback(
@@ -198,7 +202,7 @@ const Input = ({
     const observer = new ResizeObserver(updateLabels)
     observer.observe(toggles)
     return () => observer.disconnect()
-  }, [customEndpoint, t])
+  }, [customEndpoint, showSearch, t])
 
   const acceptFiles = (files: File[], recentPhotoId?: string) => {
     if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
@@ -615,18 +619,20 @@ const Input = ({
                     <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
                   </button>
                 </Tooltip>
-                <Tooltip content={t('deactivatedSearchTooltip')}>
-                  <button
-                    type="button"
-                    className={clsx(styles.toggle, search && styles.selected)}
-                    aria-label={t('search')}
-                    aria-pressed={search}
-                    onClick={() => setSearch(!search)}
-                  >
-                    <IconGlobeLanguageOutline14 />
-                    <span className={styles.toggleLabel}>{t('search')}</span>
-                  </button>
-                </Tooltip>
+                {showSearch ? (
+                  <Tooltip content={t('deactivatedSearchTooltip')}>
+                    <button
+                      type="button"
+                      className={clsx(styles.toggle, search && styles.selected)}
+                      aria-label={t('search')}
+                      aria-pressed={search}
+                      onClick={() => setSearch(!search)}
+                    >
+                      <IconGlobeLanguageOutline14 />
+                      <span className={styles.toggleLabel}>{t('search')}</span>
+                    </button>
+                  </Tooltip>
+                ) : null}
               </>
             )}
           </div>

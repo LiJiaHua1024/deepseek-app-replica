@@ -21,6 +21,10 @@ const databaseMock = new URL(
         '  for (const { id, blob } of attachments) files.set(id, blob)',
         '}',
         'export const loadSession = async (id) => structuredClone(sessions.get(id))',
+        'export const renameSession = async (id, title) => {',
+        '  const session = sessions.get(id)',
+        '  if (session) sessions.set(id, { ...session, title })',
+        '}',
         'export const loadFile = async (id) => files.get(id)',
         'export const reportStorageError = () => (error) => { throw error }',
       ].join('\n')
@@ -52,7 +56,7 @@ Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null
 globalThis.cancelAnimationFrame = () => {}
 globalThis.__API_ORIGIN__ = 'https://mock.invalid'
 const { ApiError } = await import('../src/services/api/client.ts')
-const { chatBaseUrl, readChatConfig, resolveChatEndpoint } =
+const { chatBaseUrl, readChatConfig, resolveChatEndpoint, supportsDeepSeekExtensions } =
   await import('../src/services/api/chatConfig.ts')
 const { isContextOverflow } = await import('../src/services/api/errors.ts')
 const {
@@ -67,9 +71,11 @@ const {
 const { createContextSummarizer, includeContextSummary, summarizeCurrentInput } =
   await import('../src/services/chat/contextSummary.ts')
 const { addDraftFiles, setDraftText } = await import('../src/services/chat/drafts.ts')
+const { cleanGeneratedTitle } = await import('../src/services/chat/sessionTitle.ts')
 const {
   continueReply,
   regenerateReply,
+  renameSession,
   sendMessage,
   selectMessageVersion,
   stopReply,
@@ -372,11 +378,11 @@ test('本轮超长纯文本附件按段发送，文档以独立引用送摘要�
   assert.equal(question.files.length, 2)
 })
 
-const seed = (history, contextCheckpoints) => {
+const seed = (history, contextCheckpoints, title = 'existing') => {
   const id = 'session'
   const session = {
     id,
-    title: 'existing',
+    title,
     createdAt: 0,
     updatedAt: 0,
     messages: history,
@@ -593,22 +599,382 @@ for (const [format, path] of [
   })
 }
 
-test('只设置模型时继续使用 DeepSeek 官方请求和已有 Key', async (t) => {
-  const previousConfig = useSettings.getState().chatConfig
-  t.after(() => useSettings.setState({ chatConfig: previousConfig }))
-  const id = seed([])
-  useSettings.setState({ chatConfig: { ...previousConfig, model: 'deepseek-v4-pro' } })
-  let requestedModel
-  respond = (body) => {
-    requestedModel = body.model
-    assert.ok(body.safety_check)
-    return stream('官方端点')
+const waitForTitle = async (id) => {
+  for (let attempt = 0; !sessions.get(id)?.title && attempt < 200; attempt++) {
+    await delay(5)
   }
-  setDraftText(id, '模型配置')
+  return sessions.get(id)
+}
+
+test('cleanGeneratedTitle 清洗模型输出的多余格式与截断', () => {
+  assert.equal(
+    cleanGeneratedTitle('  "对话标题： 《DeepSeek V4 Pro 使用指南》。"\n补充说明 '),
+    'DeepSeek V4 Pro 使用指南'
+  )
+  assert.equal(cleanGeneratedTitle('### 「日常问候」：'), '日常问候')
+  assert.equal(cleanGeneratedTitle("Title: 'Hello World!'"), 'Hello World!')
+  assert.equal(cleanGeneratedTitle('   \n  '), null)
+  assert.equal(cleanGeneratedTitle('标题：'), null)
+  assert.equal(cleanGeneratedTitle('字'.repeat(80)), '字'.repeat(64))
+})
+
+test('只设置模型时继续使用 DeepSeek 官方请求和已有 Key', async (t) => {
+  const { chatConfig, thinking, search } = useSettings.getState()
+  t.after(() => useSettings.setState({ chatConfig, thinking, search }))
+  const readLinkRound = [
+    user('link-q', '看下 https://example.com'),
+    {
+      id: 'link-a',
+      role: 'assistant',
+      createdAt: 0,
+      model: 'deepseek-flash',
+      prefix: true,
+      status: 'done',
+      blocks: [
+        {
+          type: 'server_tool_use',
+          id: 'srvtoolu_rl_00_abc',
+          name: 'deepseek_read_url',
+          input: { action: 'read_link', url: 'https://example.com' },
+          caller: { type: 'direct' },
+          kind: 'read_link',
+        },
+        {
+          type: 'web_fetch_tool_result',
+          tool_use_id: 'srvtoolu_rl_00_abc',
+          kind: 'read_link',
+          signature: 'sig-encrypted-page',
+          content: {
+            type: 'web_fetch_result',
+            url: 'https://example.com',
+            content: {
+              type: 'document',
+              source: { type: 'text', media_type: 'text/plain', data: '' },
+              title: 'Example',
+            },
+            published_at: null,
+          },
+        },
+        { type: 'text', text: '页面摘要' },
+      ],
+    },
+  ]
+  const id = seed(readLinkRound, undefined, '')
+  useSettings.setState({
+    chatConfig: { ...chatConfig, model: 'deepseek-v4-pro' },
+    thinking: true,
+    search: true,
+  })
+  const bodies = []
+  respond = (body) => {
+    bodies.push(body)
+    if (bodies.length === 1) {
+      return stream('官方端点回复')
+    }
+    return stream('「模型配置讨论」')
+  }
+  setDraftText(id, '你好，帮我看看这段代码怎么优化')
   assert.equal(sendMessage(id), true)
-  const session = await finish(id)
-  assert.equal(requestedModel, 'deepseek-v4-pro')
+  await finish(id)
+  const session = await waitForTitle(id)
+  assert.equal(bodies.length, 2)
+  const [mainBody, titleBody] = bodies
+  assert.equal(mainBody.model, 'deepseek-v4-pro')
+  assert.ok(mainBody.system)
+  assert.equal(mainBody.thinking.type, 'enabled')
+  assert.equal(mainBody.tools, undefined)
+  assert.equal(mainBody.title, undefined)
+  assert.equal(mainBody.safety_check, undefined)
+  assert.doesNotMatch(
+    JSON.stringify(mainBody.messages),
+    /server_tool_use|web_fetch_tool_result|deepseek_read_url/
+  )
+  assert.equal(titleBody.model, 'deepseek-flash')
+  assert.equal(titleBody.max_tokens, 64)
+  assert.equal(titleBody.thinking.type, 'disabled')
+  assert.equal(titleBody.tools, undefined)
+  assert.equal(titleBody.title, undefined)
+  assert.equal(titleBody.safety_check, undefined)
+  assert.match(titleBody.messages[0].content, /你好，帮我看看这段代码怎么优化/)
+  assert.match(titleBody.messages[0].content, /官方端点回复/)
+  assert.equal(session.title, '模型配置讨论')
   assert.equal(session.messages.at(-1).status, 'done')
+  assert.equal(session.messages.at(-1).search, false)
+})
+
+for (const [format, path] of [
+  ['chat', '/chat/completions'],
+  ['responses', '/responses'],
+]) {
+  test(`deepseek-v4-pro 在官方 ${format} 协议下不发送扩展字段并调用 Flash 取标题`, async (t) => {
+    const { chatConfig, thinking, search } = useSettings.getState()
+    t.after(() => useSettings.setState({ chatConfig, thinking, search }))
+    const id = seed([], undefined, '')
+    useSettings.setState({
+      chatConfig: readChatConfig(
+        JSON.stringify({ format, endpoint: '', model: 'deepseek-v4-pro' })
+      ),
+      thinking: true,
+      search: true,
+    })
+    const calls = []
+    const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push({ url, body })
+      if (url === 'https://mock.invalid/anthropic/v1/messages') {
+        assert.equal(init.headers['x-api-key'], 'test-key')
+        assert.equal(body.model, 'deepseek-flash')
+        assert.equal(body.max_tokens, 64)
+        return stream('Pro 协议测试')
+      }
+      assert.equal(url, 'https://mock.invalid' + path)
+      assert.equal(init.headers.Authorization, 'Bearer test-key')
+      assert.equal(body.model, 'deepseek-v4-pro')
+      assert.equal(body.tools, undefined)
+      assert.equal(body.title, undefined)
+      assert.equal(body.safety_check, undefined)
+      if (format === 'chat') {
+        assert.equal(body.thinking.type, 'enabled')
+        return openAIStream(
+          { choices: [{ delta: { content: 'Pro 回答' }, finish_reason: 'stop' }] },
+          '[DONE]'
+        )
+      }
+      assert.equal(body.reasoning.effort, 'high')
+      return openAIStream(
+        { type: 'response.output_text.delta', delta: 'Pro 回答' },
+        { type: 'response.completed' }
+      )
+    })
+    setDraftText(id, '你好 Pro')
+    assert.equal(sendMessage(id), true)
+    await finish(id)
+    const session = await waitForTitle(id)
+    assert.equal(fetch.mock.callCount(), 2)
+    assert.equal(calls[0].url, 'https://mock.invalid' + path)
+    assert.equal(calls[1].url, 'https://mock.invalid/anthropic/v1/messages')
+    assert.equal(session.title, 'Pro 协议测试')
+    assert.equal(session.messages.at(-1).status, 'done')
+  })
+}
+
+test('claude-opus 别名关闭扩展字段，deepseek-v4-flash 保留扩展字段', async (t) => {
+  assert.equal(supportsDeepSeekExtensions(''), true)
+  assert.equal(supportsDeepSeekExtensions('deepseek-flash'), true)
+  assert.equal(supportsDeepSeekExtensions('deepseek-v4-flash'), true)
+  assert.equal(supportsDeepSeekExtensions('deepseek-v4-pro'), false)
+  assert.equal(supportsDeepSeekExtensions('claude-opus-4-6'), false)
+  const { chatConfig, thinking, search } = useSettings.getState()
+  t.after(() => useSettings.setState({ chatConfig, thinking, search }))
+  useSettings.setState({ thinking: true, search: true })
+
+  const opusId = seed([], undefined, '')
+  useSettings.setState({ chatConfig: { ...chatConfig, model: 'claude-opus-4-6' } })
+  const opusBodies = []
+  respond = (body) => {
+    opusBodies.push(body)
+    return stream(opusBodies.length === 1 ? 'Opus 别名' : 'Opus 生成标题')
+  }
+  setDraftText(opusId, '测试 Opus 别名')
+  assert.equal(sendMessage(opusId), true)
+  await finish(opusId)
+  const opusSession = await waitForTitle(opusId)
+  assert.equal(opusBodies.length, 2)
+  assert.equal(opusBodies[0].tools, undefined)
+  assert.equal(opusBodies[0].title, undefined)
+  assert.equal(opusBodies[0].safety_check, undefined)
+  assert.equal(opusBodies[1].model, 'deepseek-flash')
+  assert.equal(opusSession.title, 'Opus 生成标题')
+
+  const flashId = seed([], undefined, '')
+  useSettings.setState({ chatConfig: { ...chatConfig, model: 'deepseek-v4-flash' } })
+  const flashBodies = []
+  respond = (body) => {
+    flashBodies.push(body)
+    return stream('Flash 别名')
+  }
+  setDraftText(flashId, '测试 Flash 别名')
+  assert.equal(sendMessage(flashId), true)
+  await finish(flashId)
+  assert.equal(flashBodies.length, 1)
+  const [flashBody] = flashBodies
+  assert.equal(flashBody.safety_check.level, 'low')
+  assert.equal(flashBody.title.enabled, true)
+  assert.equal(
+    flashBody.tools.some(({ type }) => type === 'deepseek_web_search'),
+    true
+  )
+})
+
+test('未知模型返回扩展不可用 400 时自动降级重发并调用 Flash 取标题', async (t) => {
+  const { chatConfig, thinking, search } = useSettings.getState()
+  t.after(() => useSettings.setState({ chatConfig, thinking, search }))
+  const id = seed(
+    [
+      user('prev-q', '读取链接 https://example.com'),
+      {
+        id: 'prev-a',
+        role: 'assistant',
+        createdAt: 0,
+        model: 'deepseek-flash',
+        prefix: true,
+        status: 'done',
+        blocks: [
+          {
+            type: 'server_tool_use',
+            id: 'srvtoolu_rl_00_xyz',
+            name: 'deepseek_read_url',
+            input: { action: 'read_link', url: 'https://example.com' },
+            caller: { type: 'direct' },
+            kind: 'read_link',
+          },
+          {
+            type: 'web_fetch_tool_result',
+            tool_use_id: 'srvtoolu_rl_00_xyz',
+            kind: 'read_link',
+            signature: 'sig-xyz',
+            content: {
+              type: 'web_fetch_result',
+              url: 'https://example.com',
+              content: {
+                type: 'document',
+                source: { type: 'text', media_type: 'text/plain', data: '' },
+                title: 'Example',
+              },
+              published_at: null,
+            },
+          },
+          { type: 'text', text: '旧回答' },
+        ],
+      },
+    ],
+    undefined,
+    ''
+  )
+  useSettings.setState({
+    chatConfig: { ...chatConfig, model: 'deepseek-v5-experimental' },
+    thinking: true,
+    search: true,
+  })
+  const bodies = []
+  respond = (body) => {
+    bodies.push(body)
+    if (bodies.length === 1) {
+      return Response.json(
+        {
+          error: {
+            message:
+              'The server-side tool calls (deepseek_web_search, deepseek_read_url) and the title generation feature are unavailable for model deepseek-v5-experimental. Please use deepseek-flash instead.',
+          },
+        },
+        { status: 400 }
+      )
+    }
+    if (bodies.length === 2) {
+      return stream('降级成功')
+    }
+    return stream('实验模型问答')
+  }
+  setDraftText(id, '实验模型提问')
+  assert.equal(sendMessage(id), true)
+  await finish(id)
+  const session = await waitForTitle(id)
+  assert.equal(bodies.length, 3)
+  assert.ok(bodies[0].tools?.length)
+  assert.equal(bodies[0].title?.enabled, true)
+  assert.equal(bodies[0].safety_check?.level, 'low')
+  assert.equal(bodies[1].tools, undefined)
+  assert.equal(bodies[1].title, undefined)
+  assert.equal(bodies[1].safety_check, undefined)
+  assert.doesNotMatch(
+    JSON.stringify(bodies[1].messages),
+    /server_tool_use|web_fetch_tool_result|deepseek_read_url/
+  )
+  assert.match(JSON.stringify(bodies[1].messages), /旧回答/)
+  assert.equal(bodies[2].model, 'deepseek-flash')
+  assert.equal(bodies[2].max_tokens, 64)
+  assert.equal(session.title, '实验模型问答')
+  assert.equal(session.messages.at(-1).status, 'done')
+})
+
+test('Flash 标题边界：手动重命名取消标题请求、失败不取首句、拒答不取标题', async (t) => {
+  const { chatConfig, thinking, search } = useSettings.getState()
+  t.after(() => useSettings.setState({ chatConfig, thinking, search }))
+  useSettings.setState({
+    chatConfig: { ...chatConfig, model: 'deepseek-v4-pro' },
+    thinking: true,
+    search: false,
+  })
+
+  // 1. Flash 标题请求返回前手动重命名，取消后台标题请求且不覆盖手动标题
+  const renamedId = seed([], undefined, '')
+  let titleAborted = false
+  let releaseTitle
+  const titleStarted = new Promise((resolve) => {
+    releaseTitle = resolve
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.model === 'deepseek-v4-pro') {
+      return stream('Pro 正文')
+    }
+    init.signal.addEventListener(
+      'abort',
+      () => {
+        titleAborted = true
+        releaseTitle()
+      },
+      { once: true }
+    )
+    return new Promise((resolve) => {
+      setTimeout(() => resolve(stream('不应覆盖的标题')), 500)
+    })
+  })
+  setDraftText(renamedId, '待重命名问题')
+  assert.equal(sendMessage(renamedId), true)
+  await finish(renamedId)
+  await delay(10)
+  renameSession(renamedId, '手动标题')
+  await titleStarted
+  assert.equal(titleAborted, true)
+  assert.equal(sessions.get(renamedId).title, '手动标题')
+  fetch.mock.restore()
+
+  // 2. Flash 标题请求失败时不暴力取首句
+  const failedId = seed([], undefined, '')
+  let failedCalls = 0
+  respond = (body) => {
+    failedCalls += 1
+    if (failedCalls === 1) {
+      assert.equal(body.model, 'deepseek-v4-pro')
+      return stream('正常回答')
+    }
+    assert.equal(body.model, 'deepseek-flash')
+    return Response.json({ error: { message: 'title unavailable' } }, { status: 500 })
+  }
+  setDraftText(failedId, '不要用这句话当标题')
+  assert.equal(sendMessage(failedId), true)
+  await finish(failedId)
+  await delay(30)
+  assert.equal(failedCalls, 2)
+  assert.equal(sessions.get(failedId).status, undefined)
+  assert.equal(sessions.get(failedId).messages.at(-1).status, 'done')
+  assert.equal(sessions.get(failedId).title, '')
+
+  // 3. 主回复被安全拒绝时不发起 Flash 标题请求
+  const refusedId = seed([], undefined, '')
+  let refusedCalls = 0
+  respond = () => {
+    refusedCalls += 1
+    return stream('部分输出', 'refusal')
+  }
+  setDraftText(refusedId, '触发拒答')
+  assert.equal(sendMessage(refusedId), true)
+  await finish(refusedId)
+  await delay(30)
+  assert.equal(refusedCalls, 1)
+  assert.equal(sessions.get(refusedId).messages.at(-1).stopReason, 'refusal')
+  assert.equal(sessions.get(refusedId).title, '')
 })
 
 test('发送入口在同一会话压缩重试，保存检查点和完整原始消息', async () => {
