@@ -26,6 +26,7 @@ import {
   useChatShare,
 } from '../messages/chatShareState.js'
 import { MessageList } from '../messages/MessageList.js'
+import { closeUsageSheet } from '../messages/usageSheetState.js'
 import { MobileHeader } from './MobileHeader.js'
 import styles from './SessionView.module.css'
 
@@ -92,6 +93,12 @@ export const SessionView = memo(function SessionView({
       cancelAndExitShare()
     }
   }, [cancelAndExitShare, shareForSession, streaming])
+
+  useEffect(() => {
+    if (shareSelecting) {
+      closeUsageSheet()
+    }
+  }, [shareSelecting])
 
   useEffect(() => {
     if (!shareSelecting) {

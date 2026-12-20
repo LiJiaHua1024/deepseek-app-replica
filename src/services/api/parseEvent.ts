@@ -1,6 +1,7 @@
 import type {
   ContentBlockDelta,
   MessageStreamEvent,
+  MessageUsage,
   OutputBlockStart,
   TextCitation,
 } from './types.js'
@@ -165,11 +166,33 @@ const readDelta = (value: unknown): ContentBlockDelta | null => {
   }
 }
 
-const isUsage = (value: unknown) =>
-  isRecord(value) &&
-  ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].every(
-    (key) => typeof value[key] === 'number' && Number.isFinite(value[key])
-  )
+const isNonNegativeNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+const readUsage = (value: unknown): MessageUsage | undefined => {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const hasOutput = isNonNegativeNumber(value.output_tokens)
+  const hasInput = isNonNegativeNumber(value.input_tokens)
+  if (!hasOutput) {
+    return undefined
+  }
+  const input_tokens = hasInput ? value.input_tokens : 0
+  const cache_creation_input_tokens = isNonNegativeNumber(value.cache_creation_input_tokens)
+    ? value.cache_creation_input_tokens
+    : 0
+  const cache_read_input_tokens = isNonNegativeNumber(value.cache_read_input_tokens)
+    ? value.cache_read_input_tokens
+    : 0
+  return {
+    ...(value as Record<string, unknown>),
+    input_tokens,
+    cache_creation_input_tokens,
+    cache_read_input_tokens,
+    output_tokens: value.output_tokens,
+  } as MessageUsage
+}
 
 /** 未识别或无法安全消费的事件静默丢弃，不影响后续有效内容与正常结束。 */
 export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
@@ -185,7 +208,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
         ...value,
         message: {
           ...value.message,
-          usage: isUsage(value.message.usage) ? value.message.usage : undefined,
+          usage: readUsage(value.message.usage),
         },
       } as MessageStreamEvent
     case 'content_block_start': {
@@ -226,7 +249,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
           stop_reason: stopReason,
           title: isOptionalString(value.delta.title) ? value.delta.title : undefined,
         },
-        usage: isUsage(value.usage) ? value.usage : undefined,
+        usage: readUsage(value.usage),
       } as MessageStreamEvent
     }
     case 'message_stop':

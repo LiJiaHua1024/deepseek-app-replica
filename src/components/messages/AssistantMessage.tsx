@@ -8,11 +8,13 @@ import {
   IconRefreshOutline16,
   IconSelectTextOutline16,
   IconShareOutline16,
+  IconUsageOutline20,
   IconWarningOutline16,
 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import { isShareableAssistant } from '../../services/chat/shareImage.js'
+import { hasMessageUsage } from '../../services/chat/usageBreakdown.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import {
   describeReadAloudError,
@@ -31,6 +33,7 @@ import { Markdown } from '../markdown/Markdown.js'
 import { formatAndroidCopyText } from '../../services/markdown/copyText.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
+import { openUsageSheet } from './usageSheetState.js'
 import { AndroidTextSelection } from './AndroidTextSelection.js'
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
@@ -139,6 +142,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     [message.id, onThinkingOpenChange]
   )
   const canShare = Boolean(android && onShare && isShareableAssistant(message))
+  const canShowUsage = hasMessageUsage(message)
   const waiting =
     streaming && view.steps.length === 0 && !view.answer && (android || !message.thinking)
   const summaryEntry = `${message.id}-summary`
@@ -249,6 +253,19 @@ export const AssistantMessage = memo(function AssistantMessage({
                         onSelect: () => {
                           stopSelecting()
                           onShare(message.id)
+                        },
+                      },
+                    ]
+                  : []),
+                ...(!busy && canShowUsage
+                  ? [
+                      {
+                        key: 'usage',
+                        label: t('messageUsage'),
+                        icon: <IconUsageOutline20 />,
+                        onSelect: () => {
+                          stopSelecting()
+                          openUsageSheet(message)
                         },
                       },
                     ]
@@ -401,6 +418,15 @@ export const AssistantMessage = memo(function AssistantMessage({
                   stopSelecting()
                   onShare(message.id)
                 }}
+              />
+            ) : null}
+            {canShowUsage ? (
+              <IconButton
+                icon={<IconUsageOutline20 size={18} />}
+                tooltip={t('messageUsage')}
+                tooltipPlacement="bottom"
+                disabled={busy}
+                onClick={() => openUsageSheet(message)}
               />
             ) : null}
             <IconButton

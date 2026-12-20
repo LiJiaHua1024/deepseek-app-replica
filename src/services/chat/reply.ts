@@ -125,13 +125,40 @@ export const applyEvent = (
           : block
       )
     }
-    case 'message_delta':
+    case 'message_delta': {
+      const previousUsage = next.usage
+      const incomingUsage = event.usage
+      const incomingInputTotal = incomingUsage
+        ? incomingUsage.input_tokens +
+          incomingUsage.cache_creation_input_tokens +
+          incomingUsage.cache_read_input_tokens
+        : 0
+      const previousInputTotal = previousUsage
+        ? previousUsage.input_tokens +
+          previousUsage.cache_creation_input_tokens +
+          previousUsage.cache_read_input_tokens
+        : 0
+      const usage =
+        incomingUsage && incomingInputTotal === 0 && previousUsage && previousInputTotal > 0
+          ? {
+              ...previousUsage,
+              ...incomingUsage,
+              input_tokens: previousUsage.input_tokens,
+              cache_creation_input_tokens: previousUsage.cache_creation_input_tokens,
+              cache_read_input_tokens: previousUsage.cache_read_input_tokens,
+              output_tokens: incomingUsage.output_tokens,
+              ...(incomingUsage.server_tool_use !== undefined
+                ? { server_tool_use: incomingUsage.server_tool_use }
+                : {}),
+            }
+          : (incomingUsage ?? previousUsage)
       return {
         ...next,
         stopReason: event.delta.stop_reason,
         stopDetails: event.delta.stop_details,
-        usage: event.usage ?? next.usage,
+        usage,
       }
+    }
     default:
       return next
   }

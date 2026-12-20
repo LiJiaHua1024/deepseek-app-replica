@@ -351,6 +351,7 @@ const createReply = (): AssistantMessage => {
     role: 'assistant',
     createdAt: Date.now(),
     model,
+    ...(customEndpoint ? { customEndpoint: true } : {}),
     thinking: !customEndpoint && thinking,
     search: extensions && search,
     prefix: !customEndpoint && chatConfig.format === 'messages',
@@ -1463,6 +1464,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     ? {
         ...initial,
         model: chatConfig.model || DEFAULT_CHAT_MODEL,
+        customEndpoint: true,
         thinking: false,
         search: false,
         prefix: false,
