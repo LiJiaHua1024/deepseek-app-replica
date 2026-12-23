@@ -281,6 +281,15 @@ public final class MainActivity extends Activity {
                     // A missing native file returns the bundled origin's 404.
                 }
             }
+            if ("GET".equals(request.getMethod()) && path != null && path.startsWith("/chat-session/")) {
+                try {
+                    return new WebResourceResponse("application/json", "UTF-8", 200, "OK",
+                        Maps.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff"),
+                        chatStorage.openSessionStream(path.substring("/chat-session/".length())));
+                } catch (IOException ignored) {
+                    // A missing or expired session stream returns the bundled origin's 404.
+                }
+            }
             if ("GET".equals(request.getMethod()) && path != null && path.startsWith("/share-preview/")
                     && path.endsWith(".png")) {
                 String token = path.substring("/share-preview/".length(), path.length() - 4);
@@ -715,6 +724,12 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void chatStorageAppendAsync(String id, String object, String data) {
             chatStorage.appendAsync(storageOwner, object, data,
+                reply -> dispatchChatStorageReply(id, reply));
+        }
+
+        @JavascriptInterface
+        public void chatStorageAppendTextAsync(String id, String object, String data) {
+            chatStorage.appendTextAsync(storageOwner, object, data,
                 reply -> dispatchChatStorageReply(id, reply));
         }
 

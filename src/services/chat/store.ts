@@ -190,6 +190,8 @@ const sameSummary = (a: SessionSummary, b: SessionSummary) =>
 
 const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
+const savingSessions = new Map<string, object>()
+const dirtySessions = new Set<string>()
 /** 保存失败时保留原件，重试成功后才释放。 */
 const pendingFiles = new Map<string, db.StoredFile[]>()
 const loadOriginalFile = async (sessionId: string, id: string) =>
@@ -265,43 +267,77 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
     ),
   }))
 
+const flushPersist = (sessionId: string) => {
+  if (savingSessions.has(sessionId) || deletingSessions.has(sessionId)) {
+    return
+  }
+  const session = getSession(sessionId)
+  if (!session) {
+    dirtySessions.delete(sessionId)
+    return
+  }
+  const token = {}
+  savingSessions.set(sessionId, token)
+  dirtySessions.delete(sessionId)
+  const epoch = historyEpoch
+  const files = pendingFiles.get(sessionId)
+  void db
+    .saveSession(session, files)
+    .then(() => {
+      if (epoch !== historyEpoch || !getSession(sessionId)) {
+        return
+      }
+      if (pendingFiles.get(sessionId) === files) {
+        pendingFiles.delete(sessionId)
+      }
+      if (getSession(sessionId) === session && !dirtySessions.has(sessionId)) {
+        unsavedSessions.delete(sessionId)
+        set((state) => ({
+          sessionSaveErrors: Object.fromEntries(
+            Object.entries(state.sessionSaveErrors).filter(([id]) => id !== sessionId)
+          ),
+        }))
+        trimSessionCache()
+      }
+    })
+    .catch((error: unknown) => {
+      db.reportStorageError('save session')(error)
+      if (epoch === historyEpoch && getSession(sessionId)) {
+        set((state) => ({
+          sessionSaveErrors: { ...state.sessionSaveErrors, [sessionId]: true },
+        }))
+      }
+    })
+    .finally(() => {
+      if (savingSessions.get(sessionId) === token) {
+        savingSessions.delete(sessionId)
+      }
+      if (
+        epoch === historyEpoch &&
+        !deletingSessions.has(sessionId) &&
+        !get().importingHistory &&
+        dirtySessions.has(sessionId) &&
+        getSession(sessionId)
+      ) {
+        flushPersist(sessionId)
+      }
+    })
+}
+
 const persist = (sessionId: string) => {
   const session = getSession(sessionId)
-  if (session) {
-    unsavedSessions.add(sessionId)
-    if (deletingSessions.has(sessionId)) {
-      return
-    }
-    const epoch = historyEpoch
-    const files = pendingFiles.get(sessionId)
-    void db
-      .saveSession(session, files)
-      .then(() => {
-        if (epoch !== historyEpoch || !getSession(sessionId)) {
-          return
-        }
-        if (pendingFiles.get(sessionId) === files) {
-          pendingFiles.delete(sessionId)
-        }
-        if (getSession(sessionId) === session) {
-          unsavedSessions.delete(sessionId)
-          set((state) => ({
-            sessionSaveErrors: Object.fromEntries(
-              Object.entries(state.sessionSaveErrors).filter(([id]) => id !== sessionId)
-            ),
-          }))
-          trimSessionCache()
-        }
-      })
-      .catch((error: unknown) => {
-        db.reportStorageError('save session')(error)
-        if (epoch === historyEpoch && getSession(sessionId)) {
-          set((state) => ({
-            sessionSaveErrors: { ...state.sessionSaveErrors, [sessionId]: true },
-          }))
-        }
-      })
+  if (!session) {
+    return
   }
+  unsavedSessions.add(sessionId)
+  if (deletingSessions.has(sessionId)) {
+    return
+  }
+  if (savingSessions.has(sessionId)) {
+    dirtySessions.add(sessionId)
+    return
+  }
+  flushPersist(sessionId)
 }
 
 export const retrySaveSessions = () => {
@@ -552,6 +588,8 @@ export const replaceHistory = async (
     await staging.commit(clearInBackground)
     sessionAccess.clear()
     unsavedSessions.clear()
+    savingSessions.clear()
+    dirtySessions.clear()
     pendingFiles.clear()
     clearAllDrafts()
     const validIds = new Set(summaries.map((item) => item.id))
@@ -628,6 +666,8 @@ export const mergeHistory = async (
 
     for (const id of result.updatedIds) {
       unsavedSessions.delete(id)
+      savingSessions.delete(id)
+      dirtySessions.delete(id)
       pendingFiles.delete(id)
     }
 
@@ -785,6 +825,8 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     sessionLoads.delete(id)
     sessionAccess.delete(id)
     unsavedSessions.delete(id)
+    savingSessions.delete(id)
+    dirtySessions.delete(id)
     pendingFiles.delete(id)
     clearDraft(id)
     set((state) => ({
@@ -1168,16 +1210,30 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
       }
     }
   }
-  for (const file of pending.values()) {
-    signal.throwIfAborted()
-    try {
-      const result = await Promise.race([ensureServerId(apiKey, file), aborted])
-      if (result) {
-        saveUploadedFiles(sessionId, new Map([[file.id, result]]))
-      }
-    } catch {
-      signal.throwIfAborted()
+  const historyUploads = new Map<string, AttachmentUpload>()
+  const flushHistoryUploads = () => {
+    if (historyUploads.size > 0 && epoch === historyEpoch) {
+      saveUploadedFiles(sessionId, new Map(historyUploads))
+      historyUploads.clear()
     }
+  }
+  try {
+    for (const file of pending.values()) {
+      signal.throwIfAborted()
+      try {
+        const result = await Promise.race([ensureServerId(apiKey, file), aborted])
+        if (result) {
+          historyUploads.set(file.id, result)
+          if (historyUploads.size >= 8) {
+            flushHistoryUploads()
+          }
+        }
+      } catch {
+        signal.throwIfAborted()
+      }
+    }
+  } finally {
+    flushHistoryUploads()
   }
 
   const prepared = refreshRequest(sessionId, request)

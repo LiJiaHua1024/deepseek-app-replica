@@ -15,7 +15,11 @@ import {
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { cancelMessageEdit, useDrafts } from '../../services/chat/drafts.js'
-import { buildShareTurns, findTurnGroupId } from '../../services/chat/shareImage.js'
+import {
+  buildShareTurns,
+  findTurnGroupId,
+  isShareableAssistant,
+} from '../../services/chat/shareImage.js'
 import { clearPendingJump, selectMessageVersion, useChatStore } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
@@ -52,7 +56,10 @@ const JUMP_SCROLL_STIFFNESS = 700
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
 const INITIAL_MESSAGES = 4
 const OLDER_MESSAGES = 8
+const NEWER_MESSAGES = 8
 const OLDER_THRESHOLD = 320
+const NEWER_THRESHOLD = 320
+const JUMP_TAIL_MESSAGES = 6
 const SEARCH_JUMP_TOP_OFFSET = 10
 const SEARCH_JUMP_SETTLE_MS = 650
 const SEARCH_HIGHLIGHT_MS = 1800
@@ -105,7 +112,10 @@ export const MessageList = ({
       (sharePhase === 'selecting' || sharePhase === 'generating')
   )
   const shareGenerating = shareSelecting && sharePhase === 'generating'
-  const shareTurns = useMemo(() => (android ? buildShareTurns(messages) : []), [messages])
+  const shareTurns = useMemo(
+    () => (shareSelecting ? buildShareTurns(messages) : []),
+    [messages, shareSelecting]
+  )
   const messageGroupMap = useMemo(() => {
     const map = new Map<string, string>()
     for (const turn of shareTurns) {
@@ -126,10 +136,11 @@ export const MessageList = ({
       stopReadAloud()
       cancelMessageEdit()
       closeSearchPanel()
-      const groupId = findTurnGroupId(shareTurns, messageId)
+      const turns = shareSelecting ? shareTurns : buildShareTurns(messages)
+      const groupId = findTurnGroupId(turns, messageId)
       enterShareSelection(session.id, groupId)
     },
-    [session.id, shareTurns, streaming]
+    [messages, session.id, shareSelecting, shareTurns, streaming]
   )
   const handleThinkingOpenChange = useCallback(
     (messageId: string, open: boolean) => {
@@ -141,19 +152,55 @@ export const MessageList = ({
     ? messages.findIndex((message) => message.id === pendingJump.messageId)
     : -1
   const latestStart = Math.max(0, messages.length - INITIAL_MESSAGES)
-  const requiredStart =
-    pendingJumpIndex >= 0 ? Math.min(latestStart, Math.max(0, pendingJumpIndex - 1)) : latestStart
-  const [messageWindow, setMessageWindow] = useState({
+  const [messageWindow, setMessageWindow] = useState<{
+    sessionId: string
+    start: number
+    /** null 表示窗口延伸至最新一条消息；跳转到超长会话早期位置时截断尾部避免一次挂载数千条 DOM。 */
+    end: number | null
+  }>({
     sessionId: session.id,
-    start: requiredStart,
+    start:
+      pendingJumpIndex >= 0 ? Math.min(latestStart, Math.max(0, pendingJumpIndex - 1)) : latestStart,
+    end:
+      pendingJumpIndex >= 0 && pendingJumpIndex + JUMP_TAIL_MESSAGES < messages.length
+        ? pendingJumpIndex + JUMP_TAIL_MESSAGES
+        : null,
   })
-  const start =
-    messageWindow.sessionId === session.id
-      ? Math.min(messageWindow.start, requiredStart)
-      : requiredStart
-  if (messageWindow.sessionId !== session.id || messageWindow.start !== start) {
-    setMessageWindow({ sessionId: session.id, start })
+  let start: number
+  let end: number | null
+  if (messageWindow.sessionId !== session.id) {
+    start =
+      pendingJumpIndex >= 0 ? Math.min(latestStart, Math.max(0, pendingJumpIndex - 1)) : latestStart
+    end =
+      pendingJumpIndex >= 0 && pendingJumpIndex + JUMP_TAIL_MESSAGES < messages.length
+        ? pendingJumpIndex + JUMP_TAIL_MESSAGES
+        : null
+  } else {
+    start = Math.min(messageWindow.start, latestStart)
+    end =
+      messageWindow.end !== null && messageWindow.end < messages.length ? messageWindow.end : null
+    if (pendingJumpIndex >= 0) {
+      const currentEnd = end ?? messages.length
+      if (pendingJumpIndex < start || pendingJumpIndex >= currentEnd) {
+        start = Math.min(latestStart, Math.max(0, pendingJumpIndex - 1))
+        end =
+          pendingJumpIndex + JUMP_TAIL_MESSAGES < messages.length
+            ? pendingJumpIndex + JUMP_TAIL_MESSAGES
+            : null
+      }
+    }
   }
+  if (
+    messageWindow.sessionId !== session.id ||
+    messageWindow.start !== start ||
+    messageWindow.end !== end
+  ) {
+    setMessageWindow({ sessionId: session.id, start, end })
+  }
+  const effectiveEnd = end ?? messages.length
+  const hasNewerMessages = effectiveEnd < messages.length
+  const hasNewerMessagesRef = useRef(hasNewerMessages)
+  hasNewerMessagesRef.current = hasNewerMessages
   const prependAnchor = useRef<{ element: Element; top: number } | null>(null)
   const [showJumpToBottom, setShowJumpToBottom] = useState(false)
   const [previousVersions, setPreviousVersions] = useState(() =>
@@ -174,7 +221,18 @@ export const MessageList = ({
   }, [])
   const updateJumpVisibility = useCallback(() => {
     const el = scrollRef.current
-    if (!el || stickyRef.current || jumpingRef.current) {
+    if (!el || jumpingRef.current) {
+      setShowJumpToBottom(false)
+      return
+    }
+    if (hasNewerMessagesRef.current) {
+      const footerHeight =
+        !isMobile && desktopFooterRef.current ? desktopFooterRef.current.offsetHeight : 0
+      const availableHeight = Math.max(0, el.clientHeight - footerHeight)
+      setShowJumpToBottom(availableHeight >= JUMP_TO_BOTTOM_MIN_HEIGHT)
+      return
+    }
+    if (stickyRef.current) {
       setShowJumpToBottom(false)
       return
     }
@@ -274,6 +332,14 @@ export const MessageList = ({
     if (!el || jumpingRef.current) {
       return
     }
+    if (hasNewerMessagesRef.current) {
+      jumpAnchorRef.current = null
+      cancelJump()
+      stickyRef.current = true
+      setShowJumpToBottom(false)
+      setMessageWindow({ sessionId: session.id, start: latestStart, end: null })
+      return
+    }
     const initialTarget = Math.max(0, el.scrollHeight - el.clientHeight)
     if (el.scrollTop >= initialTarget - 0.5 || prefersReducedMotion()) {
       el.scrollTop = el.scrollHeight
@@ -327,7 +393,7 @@ export const MessageList = ({
       jumpFrameRef.current = requestAnimationFrame(step)
     }
     jumpFrameRef.current = requestAnimationFrame(step)
-  }, [cancelJump])
+  }, [cancelJump, latestStart, session.id])
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态，或刷新回到底部按钮的显示状态。
   useLayoutEffect(() => {
     const content = contentRef.current
@@ -475,7 +541,7 @@ export const MessageList = ({
     }
   }, [editingMessageId])
 
-  // 首屏从最近几条消息开始。向上浏览时逐批补齐，保持原来的阅读位置。
+  // 首屏从最近几条消息开始。向上浏览时逐批补齐，向下浏览（搜索跳转后）同样逐批补齐，保持原来的阅读位置。
   useLayoutEffect(() => {
     const scroll = scrollRef.current
     const content = contentRef.current
@@ -487,13 +553,15 @@ export const MessageList = ({
     if (anchor?.element.isConnected && !stickyRef.current) {
       scroll.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top
       scrollTopRef.current = scroll.scrollTop
+    } else if (!hasNewerMessages && stickyRef.current && !jumpingRef.current) {
+      scrollToBottom()
     }
-    if (!start) {
+    if (!start && !hasNewerMessages) {
       return
     }
 
     let frame = 0
-    const loadOlder = () => {
+    const loadAdjacent = () => {
       if (frame || jumpingRef.current) {
         return
       }
@@ -502,7 +570,23 @@ export const MessageList = ({
         if (jumpingRef.current) {
           return
         }
+        const distanceToBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight
         const fits = scroll.scrollHeight - scroll.clientHeight <= STICKY_THRESHOLD
+        if (hasNewerMessages && (fits || distanceToBottom <= NEWER_THRESHOLD)) {
+          const nextEnd = effectiveEnd + NEWER_MESSAGES
+          setMessageWindow((current) =>
+            current.sessionId === session.id
+              ? {
+                  ...current,
+                  end: nextEnd >= messages.length ? null : nextEnd,
+                }
+              : current
+          )
+          return
+        }
+        if (!start) {
+          return
+        }
         if (!fits && (stickyRef.current || scroll.scrollTop > OLDER_THRESHOLD)) {
           return
         }
@@ -510,19 +594,23 @@ export const MessageList = ({
         if (element) {
           prependAnchor.current = { element, top: element.getBoundingClientRect().top }
         }
-        setMessageWindow({ sessionId: session.id, start: Math.max(0, start - OLDER_MESSAGES) })
+        setMessageWindow((current) =>
+          current.sessionId === session.id
+            ? { ...current, start: Math.max(0, start - OLDER_MESSAGES) }
+            : current
+        )
       })
     }
-    const observer = new ResizeObserver(loadOlder)
+    const observer = new ResizeObserver(loadAdjacent)
     observer.observe(scroll)
     observer.observe(content)
-    scroll.addEventListener('scroll', loadOlder, { passive: true })
+    scroll.addEventListener('scroll', loadAdjacent, { passive: true })
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
-      scroll.removeEventListener('scroll', loadOlder)
+      scroll.removeEventListener('scroll', loadAdjacent)
     }
-  }, [isMobile, session.id, start])
+  }, [effectiveEnd, hasNewerMessages, isMobile, messages.length, scrollToBottom, session.id, start])
 
   // 切换版本后将选择器留在原位置，避免回答长短变化导致操作区跳出视口。
   useLayoutEffect(() => {
@@ -543,11 +631,14 @@ export const MessageList = ({
     if (useChatStore.getState().pendingJump?.sessionId === session.id) {
       return
     }
+    if (hasNewerMessagesRef.current) {
+      setMessageWindow({ sessionId: session.id, start: latestStart, end: null })
+    }
     jumpAnchorRef.current = null
     cancelJump()
     stickyRef.current = true
     scrollToBottom()
-  }, [session.id, lastMessageId, cancelJump, scrollToBottom, updateJumpVisibility])
+  }, [session.id, lastMessageId, latestStart, cancelJump, scrollToBottom, updateJumpVisibility])
 
   // 消费来自搜索结果的消息定位请求：滚动到目标消息并显示短暂底色高亮，随后自动淡出。
   useLayoutEffect(() => {
@@ -633,6 +724,15 @@ export const MessageList = ({
       const clientHeight = el.clientHeight
       const scrollHeight = el.scrollHeight
       const distance = scrollHeight - scrollTop - clientHeight
+      if (hasNewerMessagesRef.current) {
+        stickyRef.current = false
+        scrollTopRef.current = scrollTop
+        const footerHeight =
+          !isMobile && desktopFooterRef.current ? desktopFooterRef.current.offsetHeight : 0
+        const availableHeight = Math.max(0, clientHeight - footerHeight)
+        setShowJumpToBottom(availableHeight >= JUMP_TO_BOTTOM_MIN_HEIGHT)
+        return
+      }
       // 仅在用户向上滚动时停止跟随底部，布局或内容增高时保持跟随状态。
       if (distance < STICKY_THRESHOLD) {
         stickyRef.current = true
@@ -706,14 +806,26 @@ export const MessageList = ({
               data-editing-session={editingMessageId ? 'true' : undefined}
               data-share-selecting={shareSelecting ? 'true' : undefined}
             >
-              {messages.slice(start).map((message, offset) => {
+              {messages.slice(start, effectiveEnd).map((message, offset) => {
                 const index = start + offset
                 const highlightNonce =
                   searchHighlight?.sessionId === session.id &&
                   searchHighlight.messageId === message.id
                     ? searchHighlight.nonce
                     : null
-                const groupId = messageGroupMap.get(message.id)
+                const groupId = shareSelecting ? messageGroupMap.get(message.id) : undefined
+                const canShareMessage = android
+                  ? shareSelecting
+                    ? Boolean(groupId)
+                    : message.role === 'assistant'
+                      ? isShareableAssistant(message)
+                      : Boolean(
+                          message.content.trim() ||
+                            message.files.length > 0 ||
+                            (messages[index + 1]?.role === 'assistant' &&
+                              isShareableAssistant(messages[index + 1] as Extract<Message, { role: 'assistant' }>))
+                        )
+                  : false
                 const itemNode =
                   message.role === 'user' ? (
                     <UserMessage
@@ -728,7 +840,7 @@ export const MessageList = ({
                       searchHighlightNonce={highlightNonce}
                       versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                       onSelectVersion={selectVersion}
-                      onShare={android && groupId ? openShare : undefined}
+                      onShare={canShareMessage ? openShare : undefined}
                       shareSelecting={shareSelecting}
                     />
                   ) : (
@@ -742,7 +854,7 @@ export const MessageList = ({
                       searchHighlightNonce={highlightNonce}
                       versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                       onSelectVersion={selectVersion}
-                      onShare={android && groupId ? openShare : undefined}
+                      onShare={canShareMessage ? openShare : undefined}
                       shareSelecting={shareSelecting}
                       initialThinkingOpen={thinkingOpenRef?.current.get(message.id)}
                       onThinkingOpenChange={handleThinkingOpenChange}

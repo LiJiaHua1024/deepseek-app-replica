@@ -11,18 +11,20 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-/** Immutable attachment bytes, referenced by SQLite only after a durable write. */
+/** Immutable attachment and externalized session bytes, referenced by SQLite only after a durable write. */
 final class ChatFiles {
     private static final Pattern TOKEN = Pattern.compile("[0-9a-f-]{36}");
     private record Upload(Object owner, FileOutputStream stream) {}
 
     private final File directory;
     private final Map<String, Upload> uploads = new HashMap<>();
+    private final Map<String, Integer> pinned = new HashMap<>();
     private boolean directorySynced;
 
     ChatFiles(File filesDir) {
@@ -45,6 +47,37 @@ final class ChatFiles {
             throw new IOException("Invalid attachment upload");
         }
         upload.stream().write(Base64.decode(data, Base64.NO_WRAP));
+    }
+
+    synchronized void appendUtf8(Object owner, String token, String text) throws IOException {
+        Upload upload = uploads.get(token);
+        if (upload == null || upload.owner() != owner || upload.stream() == null
+                || text.length() > 1_048_576) {
+            throw new IOException("Invalid text upload");
+        }
+        upload.stream().write(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    synchronized void appendBytes(Object owner, String token, byte[] data) throws IOException {
+        Upload upload = uploads.get(token);
+        if (upload == null || upload.owner() != owner || upload.stream() == null) {
+            throw new IOException("Invalid binary upload");
+        }
+        upload.stream().write(data);
+    }
+
+    synchronized void pin(String token) {
+        if (token != null && TOKEN.matcher(token).matches()) {
+            pinned.put(token, pinned.getOrDefault(token, 0) + 1);
+        }
+    }
+
+    synchronized void unpin(String token) {
+        if (token == null) return;
+        Integer count = pinned.get(token);
+        if (count == null) return;
+        if (count <= 1) pinned.remove(token);
+        else pinned.put(token, count - 1);
     }
 
     synchronized void prepare(Object owner, String token) throws IOException {
@@ -123,7 +156,7 @@ final class ChatFiles {
     }
 
     synchronized boolean delete(String token) {
-        if (uploads.containsKey(token)) return false;
+        if (uploads.containsKey(token) || pinned.containsKey(token)) return false;
         File file = file(token);
         return file.delete() || !file.exists();
     }

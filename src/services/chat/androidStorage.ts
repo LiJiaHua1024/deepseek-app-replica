@@ -103,6 +103,8 @@ const request = async <Result = unknown>(method: string, payload: object = {}): 
 
 const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 const CHUNK_SIZE = 384 * 1024
+const SESSION_TEXT_CHUNK = 256 * 1024
+const EXTERNAL_SESSION_THRESHOLD = 256 * 1024
 
 const decode = (base64: string) => {
   const binary = atob(base64)
@@ -115,6 +117,39 @@ const decode = (base64: string) => {
 
 type UploadedFile = { id: string; object: string; type: string }
 type SerializedSession = { session: Session; data: string }
+
+const uploadSessionText = async (data: string, token?: string): Promise<string> => {
+  const appendTextAsync = device?.chatStorageAppendTextAsync
+  if (!appendTextAsync) {
+    throw new Error('Android streaming session upload is unavailable')
+  }
+  const object = await request<string>('upload', { token })
+  try {
+    for (let offset = 0; offset < data.length; ) {
+      let end = Math.min(data.length, offset + SESSION_TEXT_CHUNK)
+      // 避免把 UTF-16 代理对拆到相邻两个分片里。
+      if (end < data.length) {
+        const last = data.charCodeAt(end - 1)
+        if (last >= 0xd800 && last <= 0xdbff) {
+          end -= 1
+        }
+      }
+      const chunk = data.slice(offset, end)
+      await dispatchAsync<null>('appendText', (requestId) =>
+        appendTextAsync.call(device, requestId, object, chunk)
+      )
+      offset = end
+    }
+    return object
+  } catch (error) {
+    try {
+      await request('abandon', { object })
+    } catch (cleanupError) {
+      reportStorageError('abandon session upload')(cleanupError)
+    }
+    throw error
+  }
+}
 
 const write = async ({
   token,
@@ -134,6 +169,7 @@ const write = async ({
   blobTimeoutMs?: number
 } = {}) => {
   const uploads: UploadedFile[] = []
+  const sessionObjects: string[] = []
   try {
     const appendAsync = device?.chatStorageAppendAsync
     for (const { id, blob } of files) {
@@ -153,26 +189,42 @@ const write = async ({
     const rows: SerializedSession[] =
       serializedSessions ?? sessions.map((session) => ({ session, data: JSON.stringify(session) }))
     const writeSessionAsync = device?.chatStorageWriteSessionAsync
+    const canStreamSession = Boolean(device?.chatStorageAppendTextAsync)
     if (rows.length === 1 && writeSessionAsync) {
       const { session, data } = rows[0]
+      let sessionObject: string | undefined
+      let payload = data
+      if (canStreamSession && data.length >= EXTERNAL_SESSION_THRESHOLD) {
+        sessionObject = await uploadSessionText(data, token)
+        sessionObjects.push(sessionObject)
+        payload = ''
+      }
       const metaJson = JSON.stringify({
         token,
         files: uploads,
         summary: storedSummary(session),
+        ...(sessionObject ? { sessionObject } : {}),
         add,
         overrideFiles,
       })
       await dispatchAsync<null>('write', (id) =>
-        writeSessionAsync.call(device, id, metaJson, data)
+        writeSessionAsync.call(device, id, metaJson, payload)
       )
     } else {
+      const preparedRows: Array<Record<string, unknown>> = []
+      for (const { session, data } of rows) {
+        if (canStreamSession && data.length >= EXTERNAL_SESSION_THRESHOLD) {
+          const object = await uploadSessionText(data, token)
+          sessionObjects.push(object)
+          preparedRows.push({ ...storedSummary(session), object })
+        } else {
+          preparedRows.push({ ...storedSummary(session), data })
+        }
+      }
       await request('write', {
         token,
         files: uploads,
-        sessions: rows.map(({ session, data }) => ({
-          ...storedSummary(session),
-          data,
-        })),
+        sessions: preparedRows,
         add,
         overrideFiles,
       })
@@ -185,13 +237,20 @@ const write = async ({
         reportStorageError('abandon attachment upload')(cleanupError)
       }
     }
+    for (const object of sessionObjects) {
+      try {
+        await request('abandon', { object })
+      } catch (cleanupError) {
+        reportStorageError('abandon session upload')(cleanupError)
+      }
+    }
     throw error
   }
 }
 
 const MAX_SESSION_BATCH_COUNT = 32
 const MAX_SESSION_BATCH_BYTES = 1024 * 1024
-const SINGLE_SESSION_THRESHOLD = 512 * 1024
+const SINGLE_SESSION_THRESHOLD = EXTERNAL_SESSION_THRESHOLD
 
 const writeSessionBatches = async <Item extends SerializedSession>({
   token,
@@ -273,9 +332,29 @@ const writeSessionBatches = async <Item extends SerializedSession>({
   await flush()
 }
 
+type OpenSessionResult = { inline?: string; stream?: string; title?: string }
+
 const readSession = async (id: string, token?: string): Promise<Session | undefined> => {
-  const data = await request<string | null>('read', { id, token })
-  return data === null ? undefined : (JSON.parse(data) as Session)
+  const opened = await request<OpenSessionResult | null>('openSession', { id, token })
+  if (!opened) {
+    return undefined
+  }
+  let session: Session
+  if (typeof opened.inline === 'string') {
+    session = JSON.parse(opened.inline) as Session
+  } else if (typeof opened.stream === 'string') {
+    const response = await fetch(`/chat-session/${opened.stream}`, { cache: 'no-store' })
+    if (!response.ok) {
+      throw new Error('An Android chat session stream is unreadable')
+    }
+    session = (await response.json()) as Session
+  } else {
+    throw new Error('Invalid Android chat session response')
+  }
+  if (typeof opened.title === 'string' && session.title !== opened.title) {
+    session.title = opened.title
+  }
+  return session
 }
 
 const readFileTypes = async (ids: Iterable<string>, token: string, includeStaged = false) => {
@@ -829,10 +908,7 @@ export const saveSession = (session: Session, files?: StoredFile[]) =>
   run(() => write({ sessions: [session], files }))
 export const renameSession = (id: string, title: string) =>
   run(async () => {
-    const session = await readSession(id)
-    if (session) {
-      await write({ sessions: [{ ...session, title }] })
-    }
+    await request('rename', { id, title })
   })
 export const deleteSession = (id: string) =>
   run(async () => {
